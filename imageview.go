@@ -221,8 +221,9 @@ func (a *App) drawImageView(gtx layout.Context, b *Buffer) {
 					iv.zoom = max(0.1, min(16, base))
 				}
 			} else {
-				iv.panX -= e.Scroll.X
-				iv.panY -= e.Scroll.Y
+				sd := scrollDelta(gtx, e.Scroll)
+				iv.panX -= sd.X
+				iv.panY -= sd.Y
 			}
 		case pointer.Press:
 			if e.Buttons != pointer.ButtonPrimary {

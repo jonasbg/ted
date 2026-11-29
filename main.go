@@ -20,7 +20,7 @@ import (
 	"gioui.org/unit"
 )
 
-var version = "0.3.10"
+var version = "0.3.11"
 
 const defaultFontSp = 14
 
@@ -229,6 +229,7 @@ func openWindow(root string, targets []target) *App {
 	a.loadFiles()
 
 	close(setup)
+	a.w.Invalidate()
 	return a
 }
 
@@ -236,31 +237,45 @@ func openWindow(root string, targets []target) *App {
 func (a *App) loop(setup <-chan struct{}) error {
 	var ops op.Ops
 	waiting := false // for the fonts, see FrameEvent
+	setupDone := false
 	for {
 		e := a.w.Event() // the first call creates the window
-		<-setup
+		if !setupDone {
+			select {
+			case <-setup:
+				setupDone = true
+				a.mu.Lock()
+				a.focused = a.focusedA
+				a.mu.Unlock()
+			default:
+			}
+		}
 		switch e := e.(type) {
 		case app.DestroyEvent:
-			a.saveSession()
+			if setupDone {
+				a.saveSession()
+			}
 			return e.Err
 		case app.ConfigEvent:
-			if e.Config.Focused && !a.focused {
-				// catch up on commits and checkouts made in a terminal
-				a.refreshGit()
+			if setupDone {
+				if e.Config.Focused && !a.focused {
+					// catch up on commits and checkouts made in a terminal
+					a.refreshGit()
+				}
+				a.focused = e.Config.Focused
 			}
-			a.focused = e.Config.Focused
 			a.mu.Lock()
 			a.focusedA = e.Config.Focused
 			a.mu.Unlock()
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
-			if !a.tc.isReady() {
+			if !setupDone || !a.tc.isReady() {
 				// The first Frame call creates the GL context and compiles
-				// shaders; do that now with a plain background while the
-				// fonts finish loading, then draw for real.
+				// shaders; do that now with a plain background while startup
+				// and font loading finish, then draw for real.
 				paint.Fill(gtx.Ops, a.th.bg)
 				e.Frame(gtx.Ops)
-				if !waiting {
+				if setupDone && !waiting {
 					waiting = true
 					go func() { <-a.tc.ready; a.w.Invalidate() }()
 				}
@@ -273,7 +288,9 @@ func (a *App) loop(setup <-chan struct{}) error {
 			e.Frame(gtx.Ops)
 			a.tc.loadSystemFonts()
 		default:
-			a.platformEvent(e)
+			if setupDone {
+				a.platformEvent(e)
+			}
 		}
 	}
 }

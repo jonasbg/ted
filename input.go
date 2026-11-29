@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"gioui.org/io/clipboard"
@@ -95,6 +97,7 @@ func (a *App) handleKeys(gtx layout.Context) {
 }
 
 func (a *App) onKey(gtx layout.Context, e key.Event) {
+	a.scroll.stop()
 	m := e.Modifiers
 	sc := m.Contain(key.ModShortcut)
 	shift := m.Contain(key.ModShift)
@@ -917,22 +920,24 @@ func (a *App) treeRename(n *node) {
 
 // moveToTrash sends path to the OS Trash when available, falling back to RemoveAll.
 func moveToTrash(path string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	switch runtime.GOOS {
 	case "darwin":
 		if _, err := exec.LookPath("trash"); err == nil {
-			if exec.Command("trash", path).Run() == nil {
+			if exec.CommandContext(ctx, "trash", path).Run() == nil {
 				return nil
 			}
 		}
 		script := `on run argv
 			tell application "Finder" to delete (POSIX file (item 1 of argv) as alias)
 		end run`
-		if exec.Command("osascript", "-e", script, "--", path).Run() == nil {
+		if exec.CommandContext(ctx, "osascript", "-e", script, "--", path).Run() == nil {
 			return nil
 		}
 	case "linux":
 		if _, err := exec.LookPath("gio"); err == nil {
-			if exec.Command("gio", "trash", path).Run() == nil {
+			if exec.CommandContext(ctx, "gio", "trash", path).Run() == nil {
 				return nil
 			}
 		}
@@ -944,25 +949,31 @@ func (a *App) treeDelete(n *node) {
 	if n == nil {
 		return
 	}
+	path := n.path
 	what := "file"
 	if n.isDir {
 		what = "folder and everything in it"
 	}
-	a.confirm(fmt.Sprintf("Delete %s %s?", what, a.rel(n.path)), []button{
+	a.confirm(fmt.Sprintf("Delete %s %s?", what, a.rel(path)), []button{
 		{"Delete", 'y', func() {
-			if err := moveToTrash(n.path); err != nil {
-				a.setErr("%v", err)
-				return
-			}
-			for i := len(a.bufs) - 1; i >= 0; i-- {
-				if p := a.bufs[i].path; (p == n.path || strings.HasPrefix(p, n.path+"/")) && !a.bufs[i].dirty() {
-					a.closeBuffer(i)
-				}
-			}
-			a.tree.refresh()
-			a.refreshGit()
-			a.loadFiles()
-			a.setMsg("Deleted %s", a.rel(n.path))
+			go func() {
+				err := moveToTrash(path)
+				a.post(func() {
+					if err != nil {
+						a.setErr("%v", err)
+						return
+					}
+					for i := len(a.bufs) - 1; i >= 0; i-- {
+						if p := a.bufs[i].path; (p == path || strings.HasPrefix(p, path+"/")) && !a.bufs[i].dirty() {
+							a.closeBuffer(i)
+						}
+					}
+					a.refreshTreeAsync()
+					a.refreshGit()
+					a.loadFiles()
+					a.setMsg("Deleted %s", a.rel(path))
+				})
+			}()
 		}},
 		{"Cancel", 'c', func() {}},
 	})

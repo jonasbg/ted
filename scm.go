@@ -350,7 +350,7 @@ func (a *App) drawChanges(gtx layout.Context, list image.Rectangle) {
 		case pointer.Move:
 			s.hover = idx
 		case pointer.Scroll:
-			s.vy = max(0, min(s.vy+e.Scroll.Y, maxVy))
+			s.vy = max(0, min(s.vy+scrollDelta(gtx, e.Scroll).Y, maxVy))
 		case pointer.Press:
 			if e.Buttons != pointer.ButtonPrimary {
 				continue
@@ -483,7 +483,7 @@ func (a *App) drawHistory(gtx layout.Context, list image.Rectangle) {
 		case pointer.Move:
 			s.hover = idx
 		case pointer.Scroll:
-			s.histVy = max(0, min(s.histVy+e.Scroll.Y, maxVy))
+			s.histVy = max(0, min(s.histVy+scrollDelta(gtx, e.Scroll).Y, maxVy))
 		case pointer.Press:
 			if e.Buttons != pointer.ButtonPrimary {
 				continue

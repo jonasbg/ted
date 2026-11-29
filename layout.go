@@ -291,7 +291,8 @@ func (a *App) drawTabs(gtx layout.Context) {
 				}
 			}
 		case pointer.Scroll:
-			u.tabScroll += int(e.Scroll.X + e.Scroll.Y)
+			sd := scrollDelta(gtx, e.Scroll)
+			u.tabScroll += int(sd.X + sd.Y)
 		case pointer.Press:
 			if e.Buttons != pointer.ButtonPrimary && e.Buttons != pointer.ButtonTertiary {
 				continue
@@ -576,7 +577,7 @@ func (a *App) drawSidebar(gtx layout.Context) {
 		case pointer.Move:
 			u.hoverRow = idx
 		case pointer.Scroll:
-			u.treeVy = max(0, min(u.treeVy+e.Scroll.Y, maxVy))
+			u.treeVy = max(0, min(u.treeVy+scrollDelta(gtx, e.Scroll).Y, maxVy))
 		case pointer.Press:
 			if e.Buttons != pointer.ButtonPrimary {
 				continue

@@ -288,13 +288,14 @@ func (a *App) drawMarkdown(gtx layout.Context, b *Buffer) {
 		e := ev.(pointer.Event)
 		switch e.Kind {
 		case pointer.Scroll:
-			md.vy = max(0, min(maxVy, md.vy+e.Scroll.Y))
+			md.vy = max(0, min(maxVy, md.vy+a.scroll.apply(gtx, md, e.Scroll, e.Time).Y))
 			a.scrollAt = gtx.Now
 		case pointer.Leave:
 			md.hoverLink = -1
 		case pointer.Move:
 			md.hoverLink = d.linkAt(toContent(e.Position))
 		case pointer.Press:
+			a.scroll.stop()
 			if e.Buttons != pointer.ButtonPrimary {
 				continue
 			}
@@ -321,6 +322,7 @@ func (a *App) drawMarkdown(gtx layout.Context, b *Buffer) {
 			}
 		}
 	}
+	a.scroll.tick(gtx, md, &md.vy, maxVy)
 	md.vy = max(0, min(maxVy, md.vy))
 
 	st := clip.Rect(r).Push(ops)

@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/base64"
+	"image"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -12,6 +14,9 @@ import (
 	"gioui.org/f32"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
 )
 
 func TestReadOnlyBufferNeverPanicsOnEdits(t *testing.T) {
@@ -369,5 +374,68 @@ func TestFontsWithFamilyDoesNotMutateGlobal(t *testing.T) {
 func TestExpandTabsTabStops(t *testing.T) {
 	if got := expandTabs("a\tb\ncd\te", 4); got != "a   b\ncd  e" {
 		t.Fatalf("expandTabs = %q", got)
+	}
+}
+
+func TestScrollDeltaScalesOnLinuxHiDPI(t *testing.T) {
+	gtx := layout.Context{Metric: unit.Metric{PxPerDp: 2, PxPerSp: 2}}
+	got := scrollDelta(gtx, f32.Pt(3, 10))
+	if runtime.GOOS == "linux" {
+		if got != f32.Pt(6, 20) {
+			t.Fatalf("scrollDelta on linux at 2x = %v, want (6, 20)", got)
+		}
+	} else if got != f32.Pt(3, 10) {
+		t.Fatalf("scrollDelta on %s = %v, want (3, 10)", runtime.GOOS, got)
+	}
+}
+
+func TestMinimapBandCacheReusesAcrossSmallScrolls(t *testing.T) {
+	var sb strings.Builder
+	sb.WriteString("package main\n")
+	for i := 0; i < 2000; i++ {
+		sb.WriteString("func example() { _ = 42 }\n")
+	}
+	a := newApp(nil, "", newTheme("github"), defaultFontSp)
+	a.noSession = true
+	b := newBuffer("long.go")
+	b.setContentString(sb.String())
+	a.bufs = []*Buffer{b}
+	a.active = 0
+	a.ui.editor = image.Rect(0, 0, 1200, 800)
+	a.ui.text = image.Rect(80, 0, 1008, 800)
+	a.ui.lineH = 24
+
+	var ops op.Ops
+	draw := func() {
+		ops.Reset()
+		gtx := layout.Context{
+			Ops:         &ops,
+			Metric:      unit.Metric{PxPerDp: 2, PxPerSp: 2},
+			Constraints: layout.Exact(image.Pt(1200, 800)),
+		}
+		maxVy := float32((len(b.lines) - 1) * a.ui.lineH)
+		a.drawMinimap(gtx, b, maxVy)
+	}
+
+	draw()
+	if !a.mm.valid {
+		t.Fatal("minimap was not rendered")
+	}
+	initialOp := a.mm.imgOp
+	initialFirst := a.mm.bandFirst
+
+	// Scroll down by several lines: the minimap top shifts, but stays inside
+	// the cached band so no new minimap texture should be allocated.
+	b.vy = float32(150 * a.ui.lineH)
+	draw()
+	if a.mm.bandFirst != initialFirst || a.mm.imgOp != initialOp {
+		t.Fatalf("minimap re-rasterized on small scroll: bandFirst %d -> %d", initialFirst, a.mm.bandFirst)
+	}
+
+	// Scroll far down past the cached band: minimap should re-rasterize for the new window.
+	b.vy = float32(1800 * a.ui.lineH)
+	draw()
+	if a.mm.bandFirst == initialFirst {
+		t.Fatalf("minimap did not re-rasterize after scrolling past cached band (bandFirst=%d)", a.mm.bandFirst)
 	}
 }

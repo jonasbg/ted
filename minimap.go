@@ -27,16 +27,18 @@ type minimapState struct {
 	hover    bool
 
 	// cached rasterized minimap image, re-rendered when any input changes
-	imgOp paint.ImageOp
-	imgSz image.Point
-	key   minimapKey
-	valid bool
+	imgOp     paint.ImageOp
+	imgSz     image.Point
+	bandFirst int
+	bandRows  int
+	key       minimapKey
+	valid     bool
 }
 
 type minimapKey struct {
 	buf             *Buffer
 	ver, hlVer, hlF int
-	first, n        int
+	n               int
 	w, h, lh, cw    int
 	theme           *Theme
 	query           string
@@ -95,7 +97,7 @@ func (a *App) drawMinimap(gtx layout.Context, b *Buffer, maxVy float32) {
 		case pointer.Leave:
 			m.hover = false
 		case pointer.Scroll:
-			b.vy = max(0, min(maxVy, b.vy+e.Scroll.Y))
+			b.vy = max(0, min(maxVy, b.vy+scrollDelta(gtx, e.Scroll).Y))
 		case pointer.Press:
 			if e.Buttons != pointer.ButtonPrimary {
 				continue
@@ -137,15 +139,23 @@ func (a *App) drawMinimap(gtx layout.Context, b *Buffer, maxVy float32) {
 		findQ = string(findRunes)
 	}
 	st := clip.Rect(r).Push(ops)
-	key := minimapKey{b, b.version, b.hl.version, b.hl.from, first, n, r.Dx(), r.Dy(), lh, cw, th, findQ}
-	if !m.valid || m.key != key {
-		img := a.rasterMinimap(b, first, rows, r.Dx(), lh, cw, findRunes)
+	key := minimapKey{b, b.version, b.hl.version, b.hl.from, n, r.Dx(), r.Dy(), lh, cw, th, findQ}
+	bandHit := m.valid && m.key == key && first >= m.bandFirst && first+rows <= m.bandFirst+m.bandRows
+	if !bandHit {
+		const bandPad = 256
+		bf := max(0, first-bandPad)
+		br := min(n-bf, rows+2*bandPad)
+		if br < rows {
+			br = rows
+		}
+		img := a.rasterMinimap(b, bf, br, r.Dx(), lh, cw, findRunes)
 		m.imgOp = paint.NewImageOp(img)
 		m.imgOp.Filter = paint.FilterNearest
 		m.imgSz = img.Bounds().Size()
+		m.bandFirst, m.bandRows = bf, br
 		m.key, m.valid = key, true
 	}
-	t := op.Offset(image.Pt(r.Min.X, r.Min.Y-off)).Push(ops)
+	t := op.Offset(image.Pt(r.Min.X, r.Min.Y-off-(first-m.bandFirst)*lh)).Push(ops)
 	cl := clip.Rect(image.Rectangle{Max: m.imgSz}).Push(ops)
 	m.imgOp.Add(ops)
 	paint.PaintOp{}.Add(ops)

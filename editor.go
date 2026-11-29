@@ -39,6 +39,7 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 	// the widest line bounds horizontal scrolling
 	maxVx := float32(max(0, b.maxCols()*charW+8*charW-textW))
 	a.editorPointer(gtx, b, maxVy, maxVx)
+	a.scroll.tick(gtx, b, &b.vy, maxVy)
 
 	// scroll to keep the caret in view
 	if b.centerOnCursor {
@@ -296,7 +297,9 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 			col = th.gutterCur
 		}
 		x := g.Max.X - gtx.Dp(14) - len(num)*charW
-		a.tc.draw(ops, fMono, u.codePx, x, baseline, num, col)
+		for k := 0; k < len(num); k++ {
+			a.tc.draw(ops, fMono, u.codePx, x+k*charW, baseline, num[k:k+1], col)
+		}
 	}
 	// shadow at the gutter edge when scrolled horizontally
 	if b.vx > 0 {
@@ -437,6 +440,7 @@ func (a *App) drawScrollbar(gtx layout.Context, vy *float32, maxVy float32) {
 		case pointer.Leave:
 			u.hoverThumb = false
 		case pointer.Press:
+			a.scroll.stop()
 			if e.Buttons != pointer.ButtonPrimary {
 				continue
 			}
@@ -501,6 +505,7 @@ func (a *App) drawHScrollbar(gtx layout.Context, vx *float32, maxVx float32) {
 		case pointer.Leave:
 			u.hoverHThumb = false
 		case pointer.Press:
+			a.scroll.stop()
 			if e.Buttons != pointer.ButtonPrimary {
 				continue
 			}
@@ -570,7 +575,8 @@ func (a *App) editorPointer(gtx layout.Context, b *Buffer, maxVy, maxVx float32)
 		case pointer.Scroll:
 			// Lock to the dominant axis so a vertical swipe doesn't drift
 			// sideways and a sideways swipe doesn't nudge the view up or down.
-			dx, dy := e.Scroll.X, e.Scroll.Y
+			sd := a.scroll.apply(gtx, b, e.Scroll, e.Time)
+			dx, dy := sd.X, sd.Y
 			if e.Modifiers.Contain(key.ModShift) && dx == 0 {
 				dx, dy = dy, 0 // shift+wheel scrolls sideways on plain mice
 			}
@@ -591,6 +597,7 @@ func (a *App) editorPointer(gtx layout.Context, b *Buffer, maxVy, maxVx float32)
 				b.vx = max(0, min(limit, b.vx+dx))
 			}
 		case pointer.Press:
+			a.scroll.stop()
 			if e.Buttons != pointer.ButtonPrimary {
 				continue
 			}

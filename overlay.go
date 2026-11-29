@@ -645,7 +645,7 @@ func (a *App) drawOverlay(gtx layout.Context) {
 		if e.Kind == pointer.Scroll {
 			// Scroll the view by the distance travelled, a row at a time,
 			// without moving the selection (trackpads send many events).
-			o.scrollAcc += e.Scroll.Y
+			o.scrollAcc += scrollDelta(gtx, e.Scroll).Y
 			rh := float32(max(1, o.rowPx))
 			n := int(o.scrollAcc / rh)
 			o.scrollAcc -= float32(n) * rh

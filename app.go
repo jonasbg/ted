@@ -115,6 +115,7 @@ type App struct {
 	lastVy        float32
 	lastVx        float32
 	lastScrollBuf *Buffer
+	scroll        scrollPhysics
 
 	sideView int // sideFiles, sideChanges or sideHistory
 	scm      scmState

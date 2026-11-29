@@ -548,7 +548,8 @@ func TestPickerScrollSpeed(t *testing.T) {
 	if o.sel != sel {
 		t.Fatalf("wheel moved the selection: %d -> %d", sel, o.sel)
 	}
-	if want := 120 / o.rowPx; o.scroll != want {
+	gtxMetric := layout.Context{Metric: unit.Metric{PxPerDp: 2, PxPerSp: 2}}
+	if want := int(120*scrollScale(gtxMetric)) / o.rowPx; o.scroll != want {
 		t.Fatalf("scrolled %d rows, want %d (rowPx=%d)", o.scroll, want, o.rowPx)
 	}
 	// arrow keys bring the selection back into view
