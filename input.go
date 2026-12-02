@@ -160,9 +160,13 @@ func (a *App) onKey(gtx layout.Context, e key.Event) {
 			return
 		case "O":
 			a.closeOverlay()
-			a.prompt("Open file", "", true, func(s string) {
+			if shift {
+				a.openFolderDialog()
+				return
+			}
+			a.prompt("Open file or folder", "", true, func(s string) {
 				if s = strings.TrimSpace(s); s != "" {
-					p, line, col := splitLineSuffix(s)
+					p, line, col := splitLineSuffix(expandHome(s))
 					a.openFile(p, line, col)
 				}
 			})
@@ -178,12 +182,16 @@ func (a *App) onKey(gtx layout.Context, e key.Event) {
 			return
 		case "G":
 			if shift {
-				a.showSideView(sideChanges)
+				mode := reviewWorking
+				if len(a.scm.changes) == 0 && len(a.scm.branchChanges) > 0 {
+					mode = reviewBranch
+				}
+				a.showReview(mode)
 				return
 			}
 		case "H":
 			if shift {
-				a.showSideView(sideHistory)
+				a.showReview(reviewCommits)
 				return
 			}
 		case "E":
@@ -431,7 +439,11 @@ func (a *App) editorKey(gtx layout.Context, b *Buffer, e key.Event) {
 		case alt && shift:
 			b.duplicateLines(d > 0)
 		case alt:
-			b.moveLines(d)
+			if b.diffView {
+				a.jumpChange(d)
+			} else {
+				b.moveLines(d)
+			}
 		case sc && isMac:
 			move(func() {
 				if d < 0 {
@@ -477,7 +489,18 @@ func (a *App) editorKey(gtx layout.Context, b *Buffer, e key.Event) {
 		}
 		b.selecting = false
 		a.msg = ""
+	case key.NameF7:
+		if shift {
+			a.jumpChange(-1)
+		} else {
+			a.jumpChange(1)
+		}
 	case key.NameReturn, key.NameEnter:
+		if b.diffView && !sc && !shift && !alt {
+			if a.jumpFromDiff(b, b.cur.L) {
+				return
+			}
+		}
 		if b.readOnly {
 			break
 		}
@@ -537,7 +560,14 @@ func (a *App) editorKey(gtx layout.Context, b *Buffer, e key.Event) {
 		}
 	case "C", "X":
 		if sc {
-			a.copy(gtx, b, e.Name == "X")
+			if e.Name == "C" && shift {
+				if ref, ok := a.copyReference(b); ok {
+					gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(ref))})
+					a.setMsg("Copied %s", ref)
+				}
+			} else {
+				a.copy(gtx, b, e.Name == "X")
+			}
 		}
 	case "D":
 		if sc {

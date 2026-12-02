@@ -82,6 +82,7 @@ type Theme struct {
 	errorFg, dirFg, shadow   color.NRGBA
 	indentGuide              color.NRGBA
 	diffAdd, diffDel         color.NRGBA
+	diffAddEmph, diffDelEmph color.NRGBA
 	diffHunk                 color.NRGBA
 	orange, activityBg       color.NRGBA
 }
@@ -165,6 +166,8 @@ func themeFromStyle(st *chroma.Style) *Theme {
 	t.indentGuide = mixC(bg, fg, 0.13)
 	t.diffAdd = mixC(bg, t.gitNew, 0.13)
 	t.diffDel = mixC(bg, t.gitDel, 0.14)
+	t.diffAddEmph = mixC(bg, t.gitNew, 0.30)
+	t.diffDelEmph = mixC(bg, t.gitDel, 0.32)
 	t.diffHunk = mixC(bg, accent, 0.1)
 	t.orange = color.NRGBA{0xf8, 0xa8, 0x4a, 0xff}
 	t.activityBg = bg

@@ -257,6 +257,7 @@ func themeFromOmarchy(o *omarchyTheme) *Theme {
 	if c, ok := parseHex(green); ok {
 		t.gitNew = c
 		t.diffAdd = mixC(t.bg, c, 0.13)
+		t.diffAddEmph = mixC(t.bg, c, 0.30)
 	}
 	if c, ok := parseHex(yellow); ok {
 		t.gitMod = c
@@ -264,6 +265,7 @@ func themeFromOmarchy(o *omarchyTheme) *Theme {
 	if c, ok := parseHex(red); ok {
 		t.gitDel, t.errorFg = c, c
 		t.diffDel = mixC(t.bg, c, 0.14)
+		t.diffDelEmph = mixC(t.bg, c, 0.32)
 	}
 	t.light = o.light || t.light
 	return t

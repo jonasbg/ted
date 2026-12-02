@@ -215,10 +215,9 @@ func TestGitPollIntervalFollowsSidebarFocus(t *testing.T) {
 		focused bool
 		want    time.Duration
 	}{
-		{"focused Changes", sideChanges, true, true, 2 * time.Second},
-		{"focused History", sideHistory, true, true, 2 * time.Second},
-		{"unfocused window", sideChanges, true, false, 15 * time.Second},
-		{"hidden Changes", sideChanges, false, true, 15 * time.Second},
+		{"focused Review", sideReview, true, true, 2 * time.Second},
+		{"unfocused window", sideReview, true, false, 15 * time.Second},
+		{"hidden Review", sideReview, false, true, 15 * time.Second},
 		{"focused Files", sideFiles, true, true, 15 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

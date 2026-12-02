@@ -23,6 +23,13 @@ type gitChange struct {
 type gitCommit struct {
 	hash, short, author, subject string
 	when                         time.Time
+	parents                      []string
+	refs                         []gitRef
+}
+
+type gitRef struct {
+	name string
+	kind byte // 'H'=HEAD/current branch, 'B'=local branch, 'R'=remote branch, 'T'=tag
 }
 
 type gitSnapshot struct {
@@ -34,6 +41,10 @@ type gitSnapshot struct {
 	upstream      bool
 	commits       []gitCommit // only filled when head changed
 	logLoaded     bool
+	baseBranch    string
+	branchChanges []gitChange
+	branchGraph   []gitCommit // --all --topo-order graph with parents & refs
+	branchLoaded  bool
 }
 
 const maxGitOutput = 8 << 20
@@ -195,14 +206,250 @@ func gitLog(root string, n int) []gitCommit {
 	return cs
 }
 
+// parseDecorations parses `git log --format=%D` ref decorations into typed pills.
+func parseDecorations(d string) []gitRef {
+	d = strings.TrimSpace(d)
+	if d == "" {
+		return nil
+	}
+	var out []gitRef
+	for _, raw := range strings.Split(d, ",") {
+		part := strings.TrimSpace(raw)
+		if part == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(part, "HEAD -> "):
+			name := strings.TrimPrefix(strings.TrimPrefix(part, "HEAD -> "), "refs/heads/")
+			out = append(out, gitRef{name: name, kind: 'H'})
+		case part == "HEAD":
+			out = append(out, gitRef{name: "HEAD", kind: 'H'})
+		case strings.HasPrefix(part, "tag: "):
+			name := strings.TrimPrefix(strings.TrimPrefix(part, "tag: "), "refs/tags/")
+			out = append(out, gitRef{name: name, kind: 'T'})
+		case strings.HasSuffix(part, "/HEAD"):
+			continue // skip origin/HEAD noise
+		case strings.HasPrefix(part, "refs/remotes/"):
+			out = append(out, gitRef{name: strings.TrimPrefix(part, "refs/remotes/"), kind: 'R'})
+		case strings.HasPrefix(part, "refs/heads/"):
+			out = append(out, gitRef{name: strings.TrimPrefix(part, "refs/heads/"), kind: 'B'})
+		case strings.HasPrefix(part, "origin/") || strings.HasPrefix(part, "upstream/"):
+			out = append(out, gitRef{name: part, kind: 'R'})
+		default:
+			out = append(out, gitRef{name: part, kind: 'B'})
+		}
+	}
+	return out
+}
+
+func gitGraphLog(root string, n int) []gitCommit {
+	out, err := gitOut(root, "log", "--all", "--topo-order", "--decorate=full", "-n", strconv.Itoa(n), "--format=%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%at%x1f%s%x1e")
+	if err != nil {
+		return nil
+	}
+	var cs []gitCommit
+	for _, rec := range strings.Split(string(out), "\x1e") {
+		f := strings.Split(strings.TrimLeft(rec, "\n"), "\x1f")
+		if len(f) < 7 {
+			continue
+		}
+		sec, _ := strconv.ParseInt(f[5], 10, 64)
+		var parents []string
+		if p := strings.TrimSpace(f[2]); p != "" {
+			parents = strings.Fields(p)
+		}
+		cs = append(cs, gitCommit{
+			hash:    f[0],
+			short:   f[1],
+			parents: parents,
+			refs:    parseDecorations(f[3]),
+			author:  f[4],
+			when:    time.Unix(sec, 0),
+			subject: f[6],
+		})
+	}
+	return cs
+}
+
 // gitSnapshotFor gathers everything the views need in one background pass.
 func gitSnapshotFor(root, prevHead string, wantLog bool) gitSnapshot {
 	s := readGitStatusV2(root)
 	if wantLog || s.head != prevHead {
 		s.commits = gitLog(root, 500)
 		s.logLoaded = true
+		s.baseBranch = gitDefaultBase(root, s.branch)
+		if s.baseBranch != "" {
+			s.branchChanges = gitBranchChanges(root, s.baseBranch)
+		}
+		s.branchGraph = gitGraphLog(root, 300)
+		s.branchLoaded = true
 	}
 	return s
+}
+
+// gitDefaultBase returns the base ref to compare the current branch against
+// (e.g. "main" or "origin/main"), or "" if HEAD is already on that base or
+// no suitable base ref exists.
+func gitDefaultBase(root, branch string) string {
+	candidates := []string{}
+	if out, err := gitOut(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
+		if ref := strings.TrimSpace(string(out)); ref != "" {
+			short := strings.TrimPrefix(ref, "origin/")
+			if short != "" && short != branch {
+				candidates = append(candidates, short)
+			}
+			candidates = append(candidates, ref)
+		}
+	}
+	for _, c := range []string{"main", "master", "origin/main", "origin/master"} {
+		if c != branch {
+			candidates = append(candidates, c)
+		}
+	}
+	seen := map[string]bool{}
+	for _, c := range candidates {
+		if seen[c] || c == "" {
+			continue
+		}
+		seen[c] = true
+		if out, err := gitOut(root, "rev-parse", "--verify", "--quiet", c+"^{commit}"); err == nil && len(bytes.TrimSpace(out)) > 0 {
+			// Skip if the base points to the exact same commit as HEAD and has the same short name.
+			if strings.TrimPrefix(c, "origin/") == branch {
+				headOut, _ := gitOut(root, "rev-parse", "--verify", "--quiet", "HEAD")
+				if bytes.Equal(bytes.TrimSpace(out), bytes.TrimSpace(headOut)) {
+					continue
+				}
+			}
+			return c
+		}
+	}
+	return ""
+}
+
+// parseNameStatusZ parses `git diff --name-status -z` or `git diff-tree --name-status -r -z` output.
+func parseNameStatusZ(data []byte) []gitChange {
+	var out []gitChange
+	for len(data) > 0 {
+		var rec []byte
+		rec, data, _ = bytes.Cut(data, []byte{0})
+		if len(rec) == 0 {
+			continue
+		}
+		st := rec[0]
+		switch st {
+		case 'R', 'C':
+			var orig, path []byte
+			orig, data, _ = bytes.Cut(data, []byte{0})
+			path, data, _ = bytes.Cut(data, []byte{0})
+			if len(path) > 0 {
+				out = append(out, gitChange{x: st, y: ' ', path: string(path), orig: string(orig)})
+			}
+		default:
+			var path []byte
+			path, data, _ = bytes.Cut(data, []byte{0})
+			if len(path) > 0 {
+				out = append(out, gitChange{x: st, y: ' ', path: string(path)})
+			}
+		}
+		if len(out) >= 5000 {
+			break
+		}
+	}
+	return out
+}
+
+func gitBranchChanges(root, base string) []gitChange {
+	if base == "" {
+		return nil
+	}
+	out, err := gitOut(root, "diff", "--name-status", "-z", base+"...HEAD")
+	if err != nil {
+		return nil
+	}
+	return parseNameStatusZ(out)
+}
+
+func gitBranchDiff(root, base, path string) string {
+	out, _ := gitOut(root, "diff", "--no-color", base+"...HEAD", "--", path)
+	if len(out) == 0 {
+		return "No branch changes in " + path + " (vs " + base + ").\n"
+	}
+	return string(out)
+}
+
+func gitCommitFiles(root, hash string) []gitChange {
+	out, err := gitOut(root, "diff-tree", "--no-commit-id", "--name-status", "-r", "-z", "--root", hash)
+	if err != nil {
+		return nil
+	}
+	return parseNameStatusZ(out)
+}
+
+func gitCommitFileDiff(root, hash, path string) string {
+	out, err := gitOut(root, "show", "--no-color", "--format=", hash, "--", path)
+	if err != nil && len(out) == 0 {
+		return fmt.Sprintf("Can't show %s in %s: %v\n", path, hash, err)
+	}
+	if len(out) == 0 {
+		return "No changes in " + path + ".\n"
+	}
+	return string(out)
+}
+
+// gitFileLineChanges returns per-line change markers (0-based line index ->
+// 'A' added, 'M' modified, 'D' deletion marker) and hunk start lines for
+// absPath relative to HEAD.
+func gitFileLineChanges(root, absPath string) (map[int]byte, []int) {
+	if root == "" || absPath == "" {
+		return nil, nil
+	}
+	rel, err := filepath.Rel(root, absPath)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return nil, nil
+	}
+	out, err := gitOut(root, "diff", "--no-color", "-U0", "HEAD", "--", rel)
+	if err != nil || len(out) == 0 {
+		return nil, nil
+	}
+	return parseUnifiedZeroHunks(string(out))
+}
+
+// parseUnifiedZeroHunks parses `git diff -U0` hunk headers into per-line
+// markers (0-based line -> 'A'/'M'/'D') and 0-based hunk start line indices.
+func parseUnifiedZeroHunks(diff string) (map[int]byte, []int) {
+	marks := map[int]byte{}
+	var hunks []int
+	for _, line := range strings.Split(diff, "\n") {
+		if !strings.HasPrefix(line, "@@ ") {
+			continue
+		}
+		_, oldCount, newStart, newCount, ok := parseHunkHeader(line)
+		if !ok {
+			continue
+		}
+		if newCount == 0 {
+			// Pure deletion: mark the line right after (or line 0 if deleted at top).
+			at := max(0, newStart-1)
+			if _, exists := marks[at]; !exists {
+				marks[at] = 'D'
+			}
+			hunks = append(hunks, at)
+			continue
+		}
+		kind := byte('A')
+		if oldCount > 0 {
+			kind = 'M'
+		}
+		start0 := max(0, newStart-1)
+		hunks = append(hunks, start0)
+		for i := 0; i < newCount; i++ {
+			marks[start0+i] = kind
+		}
+	}
+	if len(marks) == 0 {
+		return nil, nil
+	}
+	return marks, hunks
 }
 
 // scmSection groups a change for the Changes view. A file can appear in

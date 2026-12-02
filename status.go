@@ -17,6 +17,10 @@ func (a *App) statusClick(id string) {
 	}
 	a.closeOverlay()
 	switch id {
+	case "diffopen":
+		a.jumpFromDiff(b, b.cur.L)
+	case "filediff":
+		a.openFileDiff(b)
 	case "md":
 		a.toggleMarkdownPreview()
 	case "fmt":

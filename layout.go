@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -175,31 +176,188 @@ func (a *App) uiBaseline(top, h int) int {
 	return top + (h-(a.ui.uiAsc+a.ui.uiDesc))/2 + a.ui.uiAsc
 }
 
+type welcomeHit struct {
+	id   string
+	kind string // "open_folder", "open_file", "folder", "file"
+	path string
+	r    image.Rectangle
+}
+
 func (a *App) drawWelcome(gtx layout.Context, r image.Rectangle) {
 	ops := gtx.Ops
 	u := &a.ui
 	th := a.th
 	fill(ops, r, th.bg)
+
+	if !a.recentsLoaded && !a.recentsBusy {
+		a.refreshRecents()
+	}
+
+	// Handle pointer events from the previous frame's hit targets.
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: &a.welcomeTag, Kinds: pointer.Press | pointer.Move | pointer.Leave})
+		if !ok {
+			break
+		}
+		e := ev.(pointer.Event)
+		if e.Kind == pointer.Leave {
+			a.welcomeHover = ""
+			continue
+		}
+		pt := image.Pt(int(e.Position.X), int(e.Position.Y))
+		hit := ""
+		var target welcomeHit
+		for _, h := range a.welcomeHits {
+			if pt.In(h.r) {
+				hit = h.id
+				target = h
+				break
+			}
+		}
+		a.welcomeHover = hit
+		if e.Kind == pointer.Press && e.Buttons == pointer.ButtonPrimary && hit != "" {
+			switch target.kind {
+			case "open_folder":
+				a.openFolderDialog()
+			case "open_file":
+				a.openFileDialog()
+			case "folder":
+				a.openFolder(target.path)
+			case "file":
+				a.openFile(target.path, 0, 0)
+			}
+		}
+	}
+
+	st := clip.Rect(r).Push(ops)
+	event.Op(ops, &a.welcomeTag)
+	a.welcomeHits = a.welcomeHits[:0]
+
+	cx := r.Min.X + r.Dx()/2
 	sc := shortcutName()
-	lines := [][2]string{
+	shortcuts := [][2]string{
 		{"Go to file or search", sc + "+K"},
+		{"Open folder", sc + "+Shift+O"},
 		{"New file", sc + "+N"},
-		{"Toggle file tree", sc + "+B"},
 		{"All shortcuts", "F1"},
 	}
-	rowH := gtx.Dp(30)
-	y := r.Min.Y + r.Dy()/2 - len(lines)*rowH/2
-	cx := r.Min.X + r.Dx()/2
+
+	hasRecents := len(a.recentFolders) > 0 || len(a.recentFiles) > 0
+	twoCol := r.Dx() >= gtx.Dp(540) && len(a.recentFolders) > 0 && len(a.recentFiles) > 0
+	recRowH := gtx.Dp(28)
+	recHeaderH := gtx.Dp(22)
+	recH := 0
+	if hasRecents {
+		if twoCol {
+			recH = recHeaderH + max(len(a.recentFolders), len(a.recentFiles))*recRowH + gtx.Dp(24)
+		} else {
+			if len(a.recentFolders) > 0 {
+				recH += recHeaderH + len(a.recentFolders)*recRowH + gtx.Dp(16)
+			}
+			if len(a.recentFiles) > 0 {
+				recH += recHeaderH + len(a.recentFiles)*recRowH + gtx.Dp(16)
+			}
+		}
+	}
+
+	rowH := gtx.Dp(26)
+	btnH := gtx.Dp(34)
+	titleH := gtx.Dp(48)
+	totalH := titleH + btnH + gtx.Dp(28) + recH + len(shortcuts)*rowH
+	y := max(r.Min.Y+gtx.Dp(32), r.Min.Y+(r.Dy()-totalH)/2)
+
+	// Title
 	big := gtx.Sp(28)
 	title := "ted"
 	tw := a.tc.width(fUIBold, big, title)
-	a.tc.draw(ops, fUIBold, big, cx-tw/2, y-gtx.Dp(36), title, th.faint)
-	for _, l := range lines {
+	a.tc.draw(ops, fUIBold, big, cx-tw/2, y+gtx.Dp(28), title, th.faint)
+	y += titleH
+
+	// Two primary action buttons: Open Folder | Open File
+	btnW := gtx.Dp(144)
+	btnGap := gtx.Dp(14)
+	bx := cx - (btnW*2+btnGap)/2
+	btns := []struct {
+		id, kind, label string
+	}{
+		{"btn:folder", "open_folder", "Open Folder"},
+		{"btn:file", "open_file", "Open File"},
+	}
+	for i, bt := range btns {
+		br := image.Rect(bx+i*(btnW+btnGap), y, bx+i*(btnW+btnGap)+btnW, y+btnH)
+		a.welcomeHits = append(a.welcomeHits, welcomeHit{id: bt.id, kind: bt.kind, r: br})
+		handCursor(ops, br)
+		bg := th.panel
+		bd := th.border
+		fg := th.fg
+		if a.welcomeHover == bt.id {
+			bg = th.panel2
+			bd = th.accent
+		}
+		rrect(ops, br, gtx.Dp(6), bg)
+		strokeRRect(ops, br, gtx.Dp(6), float32(gtx.Dp(1)), bd)
+		lw := a.tc.width(fUIBold, u.uiPx, bt.label)
+		a.tc.draw(ops, fUIBold, u.uiPx, br.Min.X+(br.Dx()-lw)/2, a.uiBaseline(br.Min.Y, br.Dy()), bt.label, fg)
+	}
+	y += btnH + gtx.Dp(28)
+
+	// Recent folders & files
+	drawRecentList := func(x0, w, y0 int, heading, kind string, items []string) int {
+		a.tc.draw(ops, fUIBold, gtx.Sp(11), x0+gtx.Dp(8), a.uiBaseline(y0, recHeaderH), heading, th.dim)
+		cy := y0 + recHeaderH
+		for _, p := range items {
+			row := image.Rect(x0, cy, x0+w, cy+recRowH)
+			id := kind + ":" + p
+			a.welcomeHits = append(a.welcomeHits, welcomeHit{id: id, kind: kind, path: p, r: row})
+			handCursor(ops, row)
+			if a.welcomeHover == id {
+				rrect(ops, row, gtx.Dp(5), th.hover)
+			}
+			bl := a.uiBaseline(cy, recRowH)
+			name := filepath.Base(p)
+			dir := shortHome(filepath.Dir(p))
+			tx := x0 + gtx.Dp(8)
+			avail := w - gtx.Dp(16)
+			nm := a.tc.truncate(fUI, u.uiPx, avail, name)
+			nw := a.tc.draw(ops, fUI, u.uiPx, tx, bl, nm, th.fg)
+			if dir != "." && avail-nw > gtx.Dp(40) {
+				d := a.tc.truncateLeft(fUI, gtx.Sp(11), avail-nw-gtx.Dp(10), dir)
+				a.tc.draw(ops, fUI, gtx.Sp(11), tx+nw+gtx.Dp(10), bl, d, th.dim)
+			}
+			cy += recRowH
+		}
+		return cy
+	}
+
+	if hasRecents {
+		maxW := min(r.Dx()-gtx.Dp(48), gtx.Dp(580))
+		lx := cx - maxW/2
+		if twoCol {
+			colGap := gtx.Dp(24)
+			colW := (maxW - colGap) / 2
+			y1 := drawRecentList(lx, colW, y, "RECENT FOLDERS", "folder", a.recentFolders)
+			y2 := drawRecentList(lx+colW+colGap, colW, y, "RECENT FILES", "file", a.recentFiles)
+			y = max(y1, y2) + gtx.Dp(24)
+		} else {
+			colW := min(maxW, gtx.Dp(420))
+			sx := cx - colW/2
+			if len(a.recentFolders) > 0 {
+				y = drawRecentList(sx, colW, y, "RECENT FOLDERS", "folder", a.recentFolders) + gtx.Dp(16)
+			}
+			if len(a.recentFiles) > 0 {
+				y = drawRecentList(sx, colW, y, "RECENT FILES", "file", a.recentFiles) + gtx.Dp(16)
+			}
+		}
+	}
+
+	// Shortcuts
+	for _, l := range shortcuts {
 		lw := a.tc.width(fUI, u.uiPx, l[0])
 		a.tc.draw(ops, fUI, u.uiPx, cx-gtx.Dp(12)-lw, a.uiBaseline(y, rowH), l[0], th.dim)
 		a.tc.draw(ops, fMono, u.uiPx, cx+gtx.Dp(12), a.uiBaseline(y, rowH), l[1], th.fg)
 		y += rowH
 	}
+	st.Pop()
 }
 
 // ---- tabs ----
@@ -448,6 +606,14 @@ func (a *App) drawStatus(gtx layout.Context) {
 				ids = append([]string{"imgzoom", "imgdim"}, ids...)
 			}
 		}
+		if b.diffView && b.diffMeta != nil && b.cur.L < len(b.diffMeta.lines) && b.diffMeta.lines[b.cur.L].file != "" {
+			right = append([]string{"Open file"}, right...)
+			ids = append([]string{"diffopen"}, ids...)
+		} else if !b.diffView && b.gitGutter != nil && len(b.gitGutter.hunks) > 0 {
+			lbl := fmt.Sprintf("Changes (%d)", len(b.gitGutter.hunks))
+			right = append([]string{lbl}, right...)
+			ids = append([]string{"filediff"}, ids...)
+		}
 		if b.previewing() {
 			// the source's controls (indentation, line endings) would edit it
 			right, ids = []string{"Source", lang}, []string{"md", "lang"}
@@ -609,11 +775,8 @@ func (a *App) drawSidebar(gtx layout.Context) {
 
 	// header: the view's title
 	name := strings.ToUpper(t.root.name)
-	switch a.sideView {
-	case sideChanges:
-		name = "SOURCE CONTROL"
-	case sideHistory:
-		name = "HISTORY"
+	if a.sideView == sideReview {
+		name = "REVIEW"
 	}
 	hcol := th.dim
 	if a.focus == focusTree {
@@ -626,11 +789,7 @@ func (a *App) drawSidebar(gtx layout.Context) {
 		handCursor(ops, image.Rect(r.Max.X-gtx.Dp(30), r.Min.Y+gtx.Dp(6), r.Max.X-gtx.Dp(6), r.Min.Y+headerH-gtx.Dp(6)))
 	}
 	if a.sideView != sideFiles {
-		if a.sideView == sideChanges {
-			a.drawChanges(gtx, list)
-		} else {
-			a.drawHistory(gtx, list)
-		}
+		a.drawReview(gtx, list)
 	}
 	ls := clip.Rect(list).Push(ops)
 	if a.sideView != sideFiles {

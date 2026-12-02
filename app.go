@@ -117,8 +117,17 @@ type App struct {
 	lastScrollBuf *Buffer
 	scroll        scrollPhysics
 
-	sideView int // sideFiles, sideChanges or sideHistory
+	sideView int // sideFiles or sideReview
 	scm      scmState
+
+	// welcome screen state (recent folders & files + hover/click hit targets)
+	recentFolders []string
+	recentFiles   []string
+	recentsLoaded bool
+	recentsBusy   bool
+	welcomeTag    int
+	welcomeHover  string
+	welcomeHits   []welcomeHit
 
 	nativeView     uintptr // NSView on macOS, for title bar styling
 	nativeTitlebar bool    // keep the standard title bar
@@ -244,7 +253,10 @@ func (a *App) openPreview(path string, line, col int) bool {
 }
 
 func (a *App) open(path string, line, col int, preview bool) bool {
-	path = a.abs(path)
+	path = a.abs(expandHome(path))
+	if st, err := os.Stat(path); err == nil && st.IsDir() {
+		return a.openFolder(path)
+	}
 	for i, b := range a.bufs {
 		if b.path == path {
 			if !preview {
@@ -294,6 +306,7 @@ func (a *App) open(path string, line, col int, preview bool) bool {
 		a.gotoPos(b, line, col)
 	}
 	a.tree.reveal(path)
+	a.refreshGutter(b)
 	a.follow = true
 	return true
 }
@@ -576,6 +589,20 @@ func (a *App) scheduleHighlight(b *Buffer, visibleLines int) {
 	if b == nil {
 		return
 	}
+	if b.diffView {
+		h := b.hl
+		if h.running || h.version == b.version {
+			return
+		}
+		lines := slices.Clone(b.lines)
+		meta := b.diffMeta
+		h.running = true
+		ver, th := b.version, a.th
+		go func() {
+			a.post(hlResult{th, b, ver, 0, false, computeDiffSpans(th, lines, meta)})
+		}()
+		return
+	}
 	b.resolveLexer()
 	h := b.hl
 	if h.lexer == nil || h.running {
@@ -626,7 +653,7 @@ func (a *App) loadFiles() {
 }
 
 func (a *App) gitPollInterval() time.Duration {
-	if a.focused && a.showSidebar && (a.sideView == sideChanges || a.sideView == sideHistory) {
+	if a.focused && a.showSidebar && a.sideView == sideReview {
 		return 2 * time.Second
 	}
 	return 15 * time.Second
@@ -645,8 +672,52 @@ func (a *App) refreshGit() {
 	a.lastGitRefresh = time.Now()
 	root := a.tree.gitRoot
 	prev := a.scm.head
-	wantLog := !a.scm.logLoaded && a.sideView == sideHistory
+	wantLog := (!a.scm.logLoaded || !a.scm.branchLoaded) && a.sideView == sideReview
 	go func() { a.post(gitEvent{gitSnapshotFor(root, prev, wantLog)}) }()
+}
+
+// refreshActiveGutter refreshes per-line git change markers for the active file.
+func (a *App) refreshActiveGutter() {
+	if b := a.buf(); b != nil {
+		a.refreshGutter(b)
+	}
+}
+
+func (a *App) refreshGutter(b *Buffer) {
+	if b == nil || b.path == "" || b.diffView || b.image != nil || a.tree.gitRoot == "" {
+		return
+	}
+	if b.gitGutter == nil {
+		b.gitGutter = &gitGutter{version: -1}
+	}
+	g := b.gitGutter
+	if g.running {
+		return
+	}
+	g.running = true
+	root, path, ver, head := a.tree.gitRoot, b.path, b.version, a.scm.head
+	untracked := a.tree.git[path] == '?'
+	lineCount := len(b.lines)
+	go func() {
+		var marks map[int]byte
+		var hunks []int
+		if untracked && lineCount > 0 && lineCount <= 10000 {
+			marks = make(map[int]byte, lineCount)
+			for i := 0; i < lineCount; i++ {
+				marks[i] = 'A'
+			}
+			hunks = []int{0}
+		} else {
+			marks, hunks = gitFileLineChanges(root, path)
+		}
+		a.post(func() {
+			g.running = false
+			g.marks = marks
+			g.hunks = hunks
+			g.version = ver
+			g.head = head
+		})
+	}()
 }
 
 // checkDisk notices files changed by other programs (AI agents, git, ...).
@@ -684,8 +755,11 @@ func (a *App) checkDisk() {
 			a.reloadInBackground(b)
 			continue
 		}
-		if err := b.reloadFromDisk(); err == nil && b == a.buf() {
-			a.setMsg("%s changed on disk and was reloaded (undo restores the previous text)", b.name())
+		if err := b.reloadFromDisk(); err == nil {
+			a.refreshGutter(b)
+			if b == a.buf() {
+				a.setMsg("%s changed on disk and was reloaded (undo restores the previous text)", b.name())
+			}
 		}
 	}
 }
@@ -716,6 +790,7 @@ func (a *App) reloadInBackground(b *Buffer) {
 				return
 			}
 			b.applyDisk(d, df)
+			a.refreshGutter(b)
 			if b == a.buf() {
 				a.setMsg("%s changed on disk and was reloaded (undo restores the previous text)", b.name())
 			}

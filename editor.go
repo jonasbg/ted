@@ -145,6 +145,29 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 			if c := diffLineBg(th, line); c.A != 0 {
 				fill(ops, row, c)
 			}
+			if b.diffMeta != nil && li < len(b.diffMeta.lines) {
+				lm := b.diffMeta.lines[li]
+				if lm.emphEnd > lm.emphStart && lm.emphEnd <= len(line) {
+					x0, x1 := colX(visCol(line, lm.emphStart)), colX(visCol(line, lm.emphEnd))
+					ec := th.diffAddEmph
+					if lm.kind == '-' {
+						ec = th.diffDelEmph
+					}
+					rrect(ops, image.Rect(x0, y+1, x1, y+lineH-1), gtx.Dp(2), ec)
+				}
+			}
+		} else if !b.flashAt.IsZero() && li >= b.flashStart && li <= b.flashEnd {
+			const flashDur = 2 * time.Second
+			if elapsed := time.Since(b.flashAt); elapsed < flashDur {
+				t := 1.0 - float64(elapsed)/float64(flashDur)
+				alpha := uint8(0x36 * t * t)
+				if alpha > 0 {
+					fill(ops, row, withA(th.gitNew, alpha))
+				}
+				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(33 * time.Millisecond)})
+			} else {
+				b.flashAt = time.Time{}
+			}
 		}
 		// base64 decoded in place
 		for _, sp := range b.b64 {
@@ -284,6 +307,8 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 	// gutter
 	g := u.gutter
 	fill(ops, g, th.bg)
+	barW := max(2, gtx.Dp(3))
+	barX := g.Max.X - gtx.Dp(5)
 	for i := 0; i < visible; i++ {
 		li := first + i
 		if li >= len(b.lines) {
@@ -291,14 +316,34 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 		}
 		y := r.Min.Y + u.padTop + i*lineH - off
 		baseline := y + (lineH-(u.codeAsc+u.codeDesc))/2 + u.codeAsc
-		num := strconv.Itoa(li + 1)
+		var num string
+		if b.diffView && b.diffMeta != nil && li < len(b.diffMeta.lines) {
+			lm := b.diffMeta.lines[li]
+			if (lm.kind == '+' || lm.kind == ' ') && lm.newLine > 0 {
+				num = strconv.Itoa(lm.newLine)
+			}
+		} else {
+			num = strconv.Itoa(li + 1)
+		}
 		col := th.gutter
 		if li == b.cur.L {
 			col = th.gutterCur
 		}
-		x := g.Max.X - gtx.Dp(14) - len(num)*charW
-		for k := 0; k < len(num); k++ {
-			a.tc.draw(ops, fMono, u.codePx, x+k*charW, baseline, num[k:k+1], col)
+		if num != "" {
+			x := g.Max.X - gtx.Dp(14) - len(num)*charW
+			for k := 0; k < len(num); k++ {
+				a.tc.draw(ops, fMono, u.codePx, x+k*charW, baseline, num[k:k+1], col)
+			}
+		}
+		if !b.diffView && b.gitGutter != nil && b.gitGutter.marks != nil {
+			switch b.gitGutter.marks[li] {
+			case 'A':
+				fill(ops, image.Rect(barX, y, barX+barW, y+lineH), th.gitNew)
+			case 'M':
+				fill(ops, image.Rect(barX, y, barX+barW, y+lineH), th.gitMod)
+			case 'D':
+				fill(ops, image.Rect(barX-gtx.Dp(1), y+lineH-gtx.Dp(3), barX+barW, y+lineH), th.gitDel)
+			}
 		}
 	}
 	// shadow at the gutter edge when scrolled horizontally
@@ -688,6 +733,11 @@ func (a *App) editorClick(b *Buffer, e pointer.Event) {
 		b.cur = p
 		b.selecting = true
 	case u.clickCount == 2:
+		if b.diffView && !inGutter && a.jumpFromDiff(b, p.L) {
+			u.dragEditor = false
+			u.clickCount = 0
+			return
+		}
 		s, en := b.wordBounds(p)
 		b.anchor, b.cur = Pos{p.L, s}, Pos{p.L, en}
 		u.dragAnchorS, u.dragAnchorE = b.anchor, b.cur

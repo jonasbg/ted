@@ -389,3 +389,68 @@ func (a *App) listen() {
 		}(c)
 	}
 }
+
+// loadRecents scans saved session files newest-first and returns up to
+// maxFolders existing project directories and maxFiles existing files.
+func loadRecents(maxFolders, maxFiles int) (folders, files []string) {
+	dir := filepath.Join(cacheDir(), "sessions")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil
+	}
+	type item struct {
+		path string
+		mod  time.Time
+	}
+	var sess []item
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			sess = append(sess, item{filepath.Join(dir, e.Name()), info.ModTime()})
+		}
+	}
+	slices.SortFunc(sess, func(a, b item) int {
+		return cmp.Compare(b.mod.UnixNano(), a.mod.UnixNano())
+	})
+	seenDir := map[string]bool{}
+	seenFile := map[string]bool{}
+	addFile := func(p string) {
+		if p == "" || len(files) >= maxFiles || seenFile[p] {
+			return
+		}
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			seenFile[p] = true
+			files = append(files, p)
+		}
+	}
+	for _, it := range sess {
+		if len(folders) >= maxFolders && len(files) >= maxFiles {
+			break
+		}
+		data, err := os.ReadFile(it.path)
+		if err != nil {
+			continue
+		}
+		var s sessionFile
+		if json.Unmarshal(data, &s) != nil {
+			continue
+		}
+		if s.Root != "" && len(folders) < maxFolders && !seenDir[s.Root] {
+			if st, err := os.Stat(s.Root); err == nil && st.IsDir() {
+				seenDir[s.Root] = true
+				folders = append(folders, s.Root)
+			}
+		}
+		if s.Active >= 0 && s.Active < len(s.Tabs) {
+			addFile(s.Tabs[s.Active].Path)
+		}
+		for i, t := range s.Tabs {
+			if i != s.Active {
+				addFile(t.Path)
+			}
+		}
+	}
+	return folders, files
+}

@@ -72,6 +72,14 @@ type Buffer struct {
 	virtualSrc func() string
 	readOnly   bool
 	diffView   bool
+	diffFile   string
+	diffMeta   *diffMeta
+
+	// per-line git change indicators (normal files) and external reload flash
+	gitGutter  *gitGutter
+	flashStart int
+	flashEnd   int
+	flashAt    time.Time
 
 	cur       Pos
 	anchor    Pos
@@ -699,7 +707,9 @@ func (b *Buffer) applyDisk(d diskText, df textDiff) {
 	b.modTime, b.size = d.modTime, d.size
 	b.conflict, b.diskGone = false, false
 	b.jsonView = d.view
-	b.applyDiff(df)
+	if startL, endL, ok := b.applyDiffRange(df); ok {
+		b.flashStart, b.flashEnd, b.flashAt = startL, endL, time.Now()
+	}
 	b.savedID = b.topID()
 }
 
@@ -746,8 +756,13 @@ func (b *Buffer) replaceAllMinimal(newS string) bool {
 }
 
 func (b *Buffer) applyDiff(df textDiff) bool {
+	_, _, ok := b.applyDiffRange(df)
+	return ok
+}
+
+func (b *Buffer) applyDiffRange(df textDiff) (startL, endL int, changed bool) {
 	if df.same {
-		return false
+		return 0, 0, false
 	}
 	a := b.posFromOffset(df.preR)
 	c := b.posFromOffset(df.preR + df.oldR)
@@ -768,7 +783,7 @@ func (b *Buffer) applyDiff(df textDiff) bool {
 	}
 	b.cur = b.clamp(b.cur)
 	b.selecting = false
-	return true
+	return a.L, end.L, true
 }
 
 func (b *Buffer) posFromOffset(off int) Pos {

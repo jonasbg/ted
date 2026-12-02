@@ -596,10 +596,10 @@ func TestSourceControlViews(t *testing.T) {
 	h.a.applyGit(gitSnapshotFor(dir, "", true))
 	h.a.branch = "main"
 
-	// Cmd+Shift+G opens the Changes view
+	// Cmd+Shift+G opens the unified Review view (Working tab)
 	h.keys(press("G", key.ModShortcut|key.ModShift))
-	if h.a.sideView != sideChanges || !h.a.showSidebar {
-		t.Fatal("changes view not shown")
+	if h.a.sideView != sideReview || h.a.scm.mode != reviewWorking || !h.a.showSidebar {
+		t.Fatal("review working view not shown")
 	}
 	var secs []string
 	for _, r := range h.a.scm.rows {
@@ -615,8 +615,10 @@ func TestSourceControlViews(t *testing.T) {
 
 	// click the unstaged main.go row: opens a read-only diff preview
 	u := &h.a.ui
+	// header (36) + branch info (24) + scope tabs (28) + gap (2)
+	bodyTop := u.sidebar.Min.Y + gtxDp(36) + gtxDp(24) + gtxDp(28) + gtxDp(2)
 	rowAt := func(i int) (int, int) {
-		return u.sidebar.Min.X + 80, u.sidebar.Min.Y + gtxDp(36) + gtxDp(26) + i*u.rowH + u.rowH/2
+		return u.sidebar.Min.X + 80, bodyTop + i*u.rowH + u.rowH/2
 	}
 	idx := -1
 	for i, r := range h.a.scm.rows {
@@ -642,13 +644,13 @@ func TestSourceControlViews(t *testing.T) {
 	}
 	h.shot("15-diff")
 
-	// History view lists commits newest first; clicking opens the commit
+	// Cmd+Shift+H switches Review to Commits; clicking a commit opens it and expands its files
 	h.keys(press("H", key.ModShortcut|key.ModShift))
-	if h.a.sideView != sideHistory || len(h.a.scm.commits) != 2 || h.a.scm.commits[0].subject != "Add a readme with the project name" {
+	if h.a.sideView != sideReview || h.a.scm.mode != reviewCommits || len(h.a.scm.commits) != 2 || h.a.scm.commits[0].subject != "Add a readme with the project name" {
 		t.Fatalf("history: %+v", h.a.scm.commits)
 	}
 	h.frame()
-	h.click(u.sidebar.Min.X+80, u.sidebar.Min.Y+gtxDp(36)+gtxDp(46)+gtxDp(20))
+	h.click(u.sidebar.Min.X+80, bodyTop+gtxDp(46)+gtxDp(20))
 	h.frame()
 	b = h.a.buf()
 	if !strings.Contains(b.text(), "Initial commit") || !strings.Contains(b.text(), "+func Add") {
