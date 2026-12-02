@@ -38,6 +38,7 @@ type minimapState struct {
 type minimapKey struct {
 	buf             *Buffer
 	ver, hlVer, hlF int
+	gutterGen       int
 	n               int
 	w, h, lh, cw    int
 	theme           *Theme
@@ -138,8 +139,12 @@ func (a *App) drawMinimap(gtx layout.Context, b *Buffer, maxVy float32) {
 		findRunes = a.find.in.r
 		findQ = string(findRunes)
 	}
+	gutterGen := 0
+	if b.gitGutter != nil {
+		gutterGen = b.gitGutter.gen
+	}
 	st := clip.Rect(r).Push(ops)
-	key := minimapKey{b, b.version, b.hl.version, b.hl.from, n, r.Dx(), r.Dy(), lh, cw, th, findQ}
+	key := minimapKey{b, b.version, b.hl.version, b.hl.from, gutterGen, n, r.Dx(), r.Dy(), lh, cw, th, findQ}
 	bandHit := m.valid && m.key == key && first >= m.bandFirst && first+rows <= m.bandFirst+m.bandRows
 	if !bandHit {
 		const bandPad = 256
@@ -223,6 +228,15 @@ func (a *App) rasterMinimap(b *Buffer, first, rows, w, lh, cw int, findQ []rune)
 	cs := caseSensitive(findQ)
 	matchPx := premulRGBA(withA(th.orange, 0xd8))
 
+	addBlockPx := premulRGBA(withA(th.gitNew, 0x48))
+	modBlockPx := premulRGBA(withA(th.gitNew, 0x36))
+	delLinePx := premulRGBA(withA(th.gitDel, 0xc8))
+	diffAddPx := premulRGBA(withA(th.gitNew, 0x4c))
+	diffDelPx := premulRGBA(withA(th.gitDel, 0x52))
+	edgeW := max(2, cw*2)
+	addEdgePx := premulRGBA(withA(th.gitNew, 0xd8))
+	modEdgePx := premulRGBA(withA(th.gitMod, 0xd8))
+
 	for i := 0; i < rows; i++ {
 		li := first + i
 		if li >= len(b.lines) {
@@ -231,8 +245,26 @@ func (a *App) rasterMinimap(b *Buffer, first, rows, w, lh, cw int, findQ []rune)
 		line := b.lines[li]
 		y := i * lh
 		if b.diffView {
-			if c := diffLineBg(th, line); c.A != 0 {
+			if len(line) > 0 && line[0] == '+' && !(len(line) >= 3 && line[1] == '+' && line[2] == '+') {
+				fillPix(img, 0, y, imgW, y+lh, diffAddPx)
+				fillPix(img, 0, y, edgeW, y+lh, addEdgePx)
+			} else if len(line) > 0 && line[0] == '-' && !(len(line) >= 3 && line[1] == '-' && line[2] == '-') {
+				fillPix(img, 0, y, imgW, y+lh, diffDelPx)
+				fillPix(img, 0, y, edgeW, y+lh, delLinePx)
+			} else if c := diffLineBg(th, line); c.A != 0 {
 				fillPix(img, 0, y, imgW, y+lh, premulRGBA(c))
+			}
+		} else if b.gitGutter != nil && b.gitGutter.marks != nil {
+			switch b.gitGutter.marks[li] {
+			case 'A':
+				fillPix(img, 0, y, imgW, y+lh, addBlockPx)
+				fillPix(img, 0, y, edgeW, y+lh, addEdgePx)
+			case 'M':
+				fillPix(img, 0, y, imgW, y+lh, modBlockPx)
+				fillPix(img, 0, y, edgeW, y+lh, modEdgePx)
+			case 'D':
+				// Full-width red deletion line at the bottom of the row.
+				fillPix(img, 0, y+max(0, lh-2), imgW, y+lh, delLinePx)
 			}
 		}
 		spans := a.spansFor(b, li)

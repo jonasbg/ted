@@ -243,7 +243,7 @@ func parseDecorations(d string) []gitRef {
 }
 
 func gitGraphLog(root string, n int) []gitCommit {
-	out, err := gitOut(root, "log", "--all", "--topo-order", "--decorate=full", "-n", strconv.Itoa(n), "--format=%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%at%x1f%s%x1e")
+	out, err := gitOut(root, "log", "--branches", "--remotes", "--tags", "HEAD", "--topo-order", "--decorate=full", "-n", strconv.Itoa(n), "--format=%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%at%x1f%s%x1e")
 	if err != nil {
 		return nil
 	}

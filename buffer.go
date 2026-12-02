@@ -80,6 +80,7 @@ type Buffer struct {
 	flashStart int
 	flashEnd   int
 	flashAt    time.Time
+	lineCache  *lineOpCache
 
 	cur       Pos
 	anchor    Pos

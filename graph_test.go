@@ -98,4 +98,58 @@ func TestGitGraphLogRealMerge(t *testing.T) {
 	if len(nodes[0].commit.refs) == 0 || nodes[0].commit.refs[0].name != "main" {
 		t.Fatalf("expected main ref pill on HEAD commit, got %+v", nodes[0].commit.refs)
 	}
+	assertGraphContinuity(t, nodes)
+}
+
+func TestGraphContinuityOnTedRepo(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := gitGraphLog(root, 300)
+	if len(cs) == 0 {
+		t.Skip("no git history")
+	}
+	nodes := layoutBranchGraph(cs)
+	assertGraphContinuity(t, nodes)
+}
+
+// assertGraphContinuity verifies that every lane exiting the bottom of row i
+// connects cleanly to a lane entering the top of row i+1 (no broken/floating lines).
+func assertGraphContinuity(t *testing.T, nodes []graphNode) {
+	t.Helper()
+	for i := 0; i < len(nodes)-1; i++ {
+		outCols := map[int]bool{}
+		for _, l := range nodes[i].passLanes {
+			outCols[l.col] = true
+		}
+		for _, e := range nodes[i].outEdges {
+			outCols[e.toCol] = true
+		}
+		inCols := map[int]bool{}
+		for _, l := range nodes[i+1].passLanes {
+			inCols[l.col] = true
+		}
+		for _, l := range nodes[i+1].topLanes {
+			inCols[l.col] = true
+		}
+		for _, e := range nodes[i+1].inEdges {
+			inCols[e.fromCol] = true
+		}
+		for c := range outCols {
+			if !inCols[c] {
+				t.Fatalf("row %d (%s) -> row %d (%s): bottom col %d has no matching top entry (out=%v in=%v)",
+					i, nodes[i].commit.short, i+1, nodes[i+1].commit.short, c, outCols, inCols)
+			}
+		}
+		for c := range inCols {
+			if !outCols[c] {
+				t.Fatalf("row %d (%s) -> row %d (%s): top col %d has no matching bottom exit (out=%v in=%v)",
+					i, nodes[i].commit.short, i+1, nodes[i+1].commit.short, c, outCols, inCols)
+			}
+		}
+	}
 }

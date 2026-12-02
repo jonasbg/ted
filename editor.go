@@ -287,7 +287,7 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 				strokeRRect(ops, image.Rect(x, y+1, x+charW, y+lineH-1), 2, float32(gtx.Dp(1)), th.bracket)
 			}
 		}
-		a.drawLineText(gtx, b, li, line, baseline, colX, c0, c1)
+		a.drawLineText(gtx, b, li, line, xs, baseline, colX, c0, c1)
 	}
 	// caret
 	u.caret = image.Rectangle{}
@@ -331,9 +331,7 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 		}
 		if num != "" {
 			x := g.Max.X - gtx.Dp(14) - len(num)*charW
-			for k := 0; k < len(num); k++ {
-				a.tc.draw(ops, fMono, u.codePx, x+k*charW, baseline, num[k:k+1], col)
-			}
+			a.tc.drawCell(ops, fMono, u.codePx, charW, x, baseline, num, col)
 		}
 		if !b.diffView && b.gitGutter != nil && b.gitGutter.marks != nil {
 			switch b.gitGutter.marks[li] {
@@ -396,9 +394,65 @@ func indentCols(b *Buffer, li int) int {
 	return min(prev, next)
 }
 
-// drawLineText draws one line's text, grouped into runs of equal style.
-func (a *App) drawLineText(gtx layout.Context, b *Buffer, li int, line []rune, baseline int, colX func(int) int, c0, c1 int) {
-	ops := gtx.Ops
+type lineOpEntry struct {
+	ops  *op.Ops
+	call op.CallOp
+}
+
+type lineOpCache struct {
+	ver    int
+	hlVer  int
+	hlFrom int
+	hlLen  int
+	theme  *Theme
+	codePx int
+	charW  int
+	tcGen  int
+	hasCSV bool
+	items  map[int]*lineOpEntry
+}
+
+// drawLineText draws one line's text, replaying a cached per-line GPU CallOp
+// for normal-length lines so scrolling avoids re-walking runes and spans.
+func (a *App) drawLineText(gtx layout.Context, b *Buffer, li int, line []rune, xs, baseline int, colX func(int) int, c0, c1 int) {
+	if len(line) == 0 {
+		return
+	}
+	u := &a.ui
+	if len(line) <= 512 {
+		lc := b.lineCache
+		hlLen := len(b.hl.spans)
+		hasCSV := b.csv != nil
+		if lc == nil || lc.ver != b.version || lc.hlVer != b.hl.version || lc.hlFrom != b.hl.from ||
+			lc.hlLen != hlLen || lc.theme != a.th || lc.codePx != u.codePx || lc.charW != u.charW ||
+			lc.tcGen != a.tc.gen || lc.hasCSV != hasCSV {
+			lc = &lineOpCache{
+				ver: b.version, hlVer: b.hl.version, hlFrom: b.hl.from, hlLen: hlLen,
+				theme: a.th, codePx: u.codePx, charW: u.charW, tcGen: a.tc.gen, hasCSV: hasCSV,
+				items: make(map[int]*lineOpEntry, 64),
+			}
+			b.lineCache = lc
+		}
+		e := lc.items[li]
+		if e == nil {
+			if len(lc.items) >= 512 {
+				clear(lc.items)
+			}
+			e = &lineOpEntry{ops: new(op.Ops)}
+			m := op.Record(e.ops)
+			a.recordLineText(e.ops, b, li, line, 0, func(vc int) int { return vc * u.charW }, 0, 1<<20)
+			e.call = m.Stop()
+			lc.items[li] = e
+		}
+		t := op.Offset(image.Pt(xs, baseline)).Push(gtx.Ops)
+		e.call.Add(gtx.Ops)
+		t.Pop()
+		return
+	}
+	a.recordLineText(gtx.Ops, b, li, line, baseline, colX, c0, c1)
+}
+
+func (a *App) recordLineText(ops *op.Ops, b *Buffer, li int, line []rune, baseline int, colX func(int) int, c0, c1 int) {
 	u := &a.ui
 	def := tokStyle{fg: a.th.fg}
 	spans := a.spansFor(b, li)

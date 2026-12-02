@@ -716,6 +716,7 @@ func (a *App) refreshGutter(b *Buffer) {
 			g.hunks = hunks
 			g.version = ver
 			g.head = head
+			g.gen++
 		})
 	}()
 }

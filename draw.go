@@ -64,8 +64,10 @@ type textCache struct {
 	ready   chan struct{}     // closed once sh is built and warmed
 	m       map[textKey]*textEntry
 	prev    map[textKey]*textEntry // previous generation, avoids cliff evictions
-	advMap  map[textKey]int        // width-only measurements (no vector path shaping)
+	advMap  map[textKey]int // width-only measurements (no vector path shaping)
 	advPrev map[textKey]int
+	ascii   map[[2]int]*[95]*textEntry // single-glyph cache for printable ASCII [0x21..0x7e]
+	gen     int                        // bumped when the shaper upgrades, invalidating line caches
 	glyphs  []text.Glyph
 	met     map[[2]int][2]int
 
@@ -105,6 +107,7 @@ func newTextCache(invalidate func()) *textCache {
 func newTextCacheWithFonts(fonts [nFaces]font.Font, invalidate func()) *textCache {
 	c := &textCache{
 		m: map[textKey]*textEntry{}, advMap: map[textKey]int{}, met: map[[2]int][2]int{},
+		ascii: map[[2]int]*[95]*textEntry{},
 		ready: make(chan struct{}), next: make(chan shaperSet, 1), wantFull: make(chan struct{}),
 	}
 	c.fonts = fonts
@@ -150,7 +153,9 @@ func (c *textCache) upgrade() bool {
 		c.sh, c.fonts = s.sh, s.fonts
 		c.m, c.prev = map[textKey]*textEntry{}, nil
 		c.advMap, c.advPrev = map[textKey]int{}, nil
+		c.ascii = map[[2]int]*[95]*textEntry{}
 		c.met = map[[2]int][2]int{}
+		c.gen++
 		return true
 	default:
 		return false
@@ -261,10 +266,79 @@ func (c *textCache) draw(ops *op.Ops, f face, px, x, baseline int, s string, col
 	return e.adv
 }
 
+// asciiGlyph returns the cached single-glyph GPU vector macro for a printable
+// ASCII byte b in [0x21..0x7e]. At most 94 glyphs are shaped per (face, px),
+// avoiding unbounded token-string shaping churn while scrolling code.
+func (c *textCache) asciiGlyph(f face, px int, b byte) *textEntry {
+	k := [2]int{int(f), px}
+	tbl := c.ascii[k]
+	if tbl == nil {
+		tbl = new([95]*textEntry)
+		c.ascii[k] = tbl
+	}
+	idx := b - 0x21
+	if e := tbl[idx]; e != nil {
+		return e
+	}
+	sh := c.shaper()
+	sh.LayoutString(text.Parameters{
+		Font:     c.fonts[f],
+		PxPerEm:  fixed.I(px),
+		MaxLines: 1,
+		MaxWidth: 1 << 24,
+	}, string(b))
+	c.glyphs = c.glyphs[:0]
+	var adv fixed.Int26_6
+	for g, ok := sh.NextGlyph(); ok; g, ok = sh.NextGlyph() {
+		c.glyphs = append(c.glyphs, g)
+		adv += g.Advance
+	}
+	e := &textEntry{adv: adv.Round(), ops: new(op.Ops)}
+	m := op.Record(e.ops)
+	if len(c.glyphs) > 0 {
+		g0 := c.glyphs[0]
+		t := op.Affine(f32.AffineId().Offset(f32.Pt(float32(g0.X)/64, 0))).Push(e.ops)
+		path := sh.Shape(c.glyphs)
+		cl := clip.Outline{Path: path}.Op().Push(e.ops)
+		paint.PaintOp{}.Add(e.ops)
+		cl.Pop()
+		if bm := sh.Bitmaps(c.glyphs); bm != (op.CallOp{}) {
+			bm.Add(e.ops)
+		}
+		t.Pop()
+	}
+	e.call = m.Stop()
+	tbl[idx] = e
+	return e
+}
+
+func isPrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 // drawCell is draw with glyphs snapped to a grid of cell-pixel columns.
 func (c *textCache) drawCell(ops *op.Ops, f face, px, cell, x, baseline int, s string, col color.NRGBA) int {
 	if s == "" {
 		return 0
+	}
+	if cell > 0 && isPrintableASCII(s) {
+		paint.ColorOp{Color: col}.Add(ops)
+		for i := 0; i < len(s); i++ {
+			b := s[i]
+			if b == ' ' {
+				continue
+			}
+			e := c.asciiGlyph(f, px, b)
+			t := op.Offset(image.Pt(x+i*cell, baseline)).Push(ops)
+			e.call.Add(ops)
+			t.Pop()
+		}
+		return len(s) * cell
 	}
 	e := c.getCell(f, px, cell, s)
 	t := op.Offset(image.Pt(x, baseline)).Push(ops)

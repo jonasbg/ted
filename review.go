@@ -31,6 +31,7 @@ type gitGutter struct {
 	running bool
 	version int
 	head    string
+	gen     int // bumped whenever marks change (invalidates minimap cache)
 }
 
 // parseHunkHeader parses "@@ -oldStart[,oldCount] +newStart[,newCount] @@".

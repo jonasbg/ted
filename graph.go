@@ -22,15 +22,16 @@ type graphEdge struct {
 }
 
 type graphNode struct {
-	commit   *gitCommit
-	col      int
-	color    int
-	merge    bool
-	topLanes []graphLane // vertical rails entering top half
-	inEdges  []graphEdge // rails converging from top into col
-	outEdges []graphEdge // edges leaving col downward (branch/merge)
-	botLanes []graphLane // vertical rails exiting bottom half
-	maxCols  int
+	commit    *gitCommit
+	col       int
+	color     int
+	merge     bool
+	topLanes  []graphLane // vertical rail entering top half of col (if !isNew)
+	passLanes []graphLane // continuing vertical rails on other lanes (full height yt..yb)
+	inEdges   []graphEdge // rails converging from top into col
+	outEdges  []graphEdge // edges leaving col downward (first parent + merges)
+	botLanes  []graphLane // all active rails exiting bottom (for expanded file pass-through)
+	maxCols   int
 }
 
 // layoutBranchGraph assigns lanes, colors, and merge/branch edges for commits
@@ -101,7 +102,8 @@ func layoutBranchGraph(commits []gitCommit) []graphNode {
 				n.inEdges = append(n.inEdges, graphEdge{fromCol: j, toCol: col, color: s.color})
 				lanes[j] = slot{}
 			} else {
-				n.topLanes = append(n.topLanes, graphLane{col: j, color: s.color})
+				// Unrelated active branch: passes straight through this entire row (yt -> yb).
+				n.passLanes = append(n.passLanes, graphLane{col: j, color: s.color})
 			}
 		}
 
@@ -190,7 +192,12 @@ func drawGraphNode(ops *op.Ops, th *Theme, xBase, yTop, yMid, yBot, laneStep int
 	}
 	yt, ym, yb := float32(yTop), float32(yMid), float32(yBot)
 
-	// Top vertical rails
+	// Pass-through vertical rails (continuous full-height yt -> yb, never broken by merges)
+	for _, l := range n.passLanes {
+		x := laneX(l.col)
+		drawGraphCurve(ops, x, yt, x, yb, strokeW, graphPalette(th, l.color))
+	}
+	// Top vertical rail entering this commit's own lane
 	for _, l := range n.topLanes {
 		x := laneX(l.col)
 		drawGraphCurve(ops, x, yt, x, ym, strokeW, graphPalette(th, l.color))
@@ -199,18 +206,9 @@ func drawGraphNode(ops *op.Ops, th *Theme, xBase, yTop, yMid, yBot, laneStep int
 	for _, e := range n.inEdges {
 		drawGraphCurve(ops, laneX(e.fromCol), yt, laneX(e.toCol), ym, strokeW, graphPalette(th, e.color))
 	}
-	// Bottom vertical rails (for pass-through lanes not already drawn by outEdges)
-	outTargets := map[int]bool{}
+	// Outgoing bottom edges (first parent + merge parents)
 	for _, e := range n.outEdges {
-		outTargets[e.toCol] = true
 		drawGraphCurve(ops, laneX(e.fromCol), ym, laneX(e.toCol), yb, strokeW, graphPalette(th, e.color))
-	}
-	for _, l := range n.botLanes {
-		if l.col == n.col || outTargets[l.col] {
-			continue
-		}
-		x := laneX(l.col)
-		drawGraphCurve(ops, x, ym, x, yb, strokeW, graphPalette(th, l.color))
 	}
 
 	// Commit dot

@@ -92,13 +92,17 @@ type scmState struct {
 	histVy         float32
 	histFollow     bool
 
-	hover      int
-	scopeRects [3]image.Rectangle
-	scopeHover int
-	tabRects   [3]image.Rectangle
-	tabHover   int
-	tag        int
-	tabsTag    int
+	hover         int
+	scopeRects    [3]image.Rectangle
+	scopeHover    int
+	tabRects      [3]image.Rectangle
+	tabHover      int
+	tag           int
+	tabsTag       int
+	scrollTag     int
+	scrollDrag    bool
+	scrollDragOff float32
+	scrollHover   bool
 }
 
 var sectionOrder = []string{"Merge Conflicts", "Staged Changes", "Changes", "Untracked"}
@@ -751,16 +755,83 @@ func (a *App) drawReview(gtx layout.Context, list image.Rectangle) {
 	}
 
 	bs := clip.Rect(body).Push(ops)
+	var activeVy *float32
 	switch s.mode {
 	case reviewWorking:
+		activeVy = &s.vy
 		a.drawWorkingList(gtx, body, rowH)
 	case reviewBranch:
+		activeVy = &s.branchVy
 		a.drawBranchList(gtx, body, commitRowH, rowH)
 	case reviewCommits:
+		activeVy = &s.histVy
 		a.drawCommitsList(gtx, body, commitRowH, rowH)
+	}
+	if maxVy > 0 && activeVy != nil {
+		a.drawSideScrollbar(gtx, body, activeVy, maxVy)
 	}
 	bs.Pop()
 	st.Pop()
+}
+
+func (a *App) drawSideScrollbar(gtx layout.Context, body image.Rectangle, vy *float32, maxVy float32) {
+	ops := gtx.Ops
+	s := &a.scm
+	viewH := float32(body.Dy())
+	if maxVy <= 0 || viewH <= 0 {
+		return
+	}
+	contentH := maxVy + viewH
+	trackW := gtx.Dp(10)
+	track := image.Rect(body.Max.X-trackW, body.Min.Y, body.Max.X, body.Max.Y)
+	thumbH := max(float32(gtx.Dp(24)), viewH*viewH/contentH)
+	ty := float32(body.Min.Y) + *vy/maxVy*(viewH-thumbH)
+
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: &s.scrollTag, Kinds: pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel | pointer.Enter | pointer.Leave})
+		if !ok {
+			break
+		}
+		e := ev.(pointer.Event)
+		switch e.Kind {
+		case pointer.Enter:
+			s.scrollHover = true
+		case pointer.Leave:
+			s.scrollHover = false
+		case pointer.Press:
+			if e.Buttons != pointer.ButtonPrimary {
+				continue
+			}
+			s.scrollDrag = true
+			if e.Position.Y >= ty && e.Position.Y <= ty+thumbH {
+				s.scrollDragOff = e.Position.Y - ty
+			} else {
+				s.scrollDragOff = thumbH / 2
+			}
+			fallthrough
+		case pointer.Drag:
+			if s.scrollDrag && viewH > thumbH {
+				p := (e.Position.Y - s.scrollDragOff - float32(body.Min.Y)) / (viewH - thumbH)
+				*vy = max(0, min(maxVy, p*maxVy))
+				ty = float32(body.Min.Y) + *vy/maxVy*(viewH-thumbH)
+			}
+		case pointer.Release, pointer.Cancel:
+			s.scrollDrag = false
+		}
+	}
+
+	alpha := uint8(0x38)
+	if s.scrollDrag {
+		alpha = 0x88
+	} else if s.scrollHover {
+		alpha = 0x60
+	}
+	thumb := image.Rect(track.Min.X+gtx.Dp(2), int(ty)+gtx.Dp(1), track.Max.X-gtx.Dp(2), int(ty+thumbH)-gtx.Dp(1))
+	rrect(ops, thumb, gtx.Dp(3), withA(a.th.fg, alpha))
+	ts := clip.Rect(track).Push(ops)
+	pointer.CursorDefault.Add(ops)
+	event.Op(ops, &s.scrollTag)
+	ts.Pop()
 }
 
 func (a *App) drawWorkingList(gtx layout.Context, body image.Rectangle, rowH int) {
