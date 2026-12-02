@@ -1,5 +1,5 @@
 pkgname=ted
-pkgver=0.3.11
+pkgver=0.4.0
 pkgrel=1
 pkgdesc="Native code editor for the terminal and desktop"
 arch=(x86_64)

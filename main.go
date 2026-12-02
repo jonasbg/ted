@@ -20,7 +20,7 @@ import (
 	"gioui.org/unit"
 )
 
-var version = "0.3.11"
+var version = "0.4.0"
 
 const defaultFontSp = 14
 
@@ -257,16 +257,22 @@ func (a *App) loop(setup <-chan struct{}) error {
 			}
 			return e.Err
 		case app.ConfigEvent:
-			if setupDone {
-				if e.Config.Focused && !a.focused {
-					// catch up on commits and checkouts made in a terminal
-					a.refreshGit()
-				}
-				a.focused = e.Config.Focused
-			}
 			a.mu.Lock()
 			a.focusedA = e.Config.Focused
+			a.seenFocusA = true
 			a.mu.Unlock()
+			if setupDone {
+				if e.Config.Focused && !a.focused {
+					// Catch up on disk edits, theme changes, and git updates
+					// that happened while unfocused.
+					a.focused = true
+					a.post(tickEvent{})
+					a.refreshGit()
+					a.w.Invalidate()
+				} else {
+					a.focused = e.Config.Focused
+				}
+			}
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
 			if !setupDone || !a.tc.isReady() {

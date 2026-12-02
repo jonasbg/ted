@@ -156,7 +156,6 @@ func TestQuoteEndingInCodeBlockSpacing(t *testing.T) {
 	p := filepath.Join(dir, "q.md")
 	os.WriteFile(p, []byte("> text\n>\n> ```\n> code\n> ```\n\nafter\n"), 0o644)
 	h := newHarness(t, dir, p)
-	h.a.toggleMarkdownPreview()
 	h.frame()
 	d := h.a.buf().md.doc
 	var barBottom, afterTop int

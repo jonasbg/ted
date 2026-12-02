@@ -281,6 +281,8 @@ func (a *App) restoreSession(root string, unsavedOnly bool) {
 					b.md.sync = -1 // back where the preview was scrolled to
 				}
 			}
+		} else if b.md != nil {
+			b.md.on = false
 		}
 	}
 	if active >= 0 {

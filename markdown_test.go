@@ -86,11 +86,10 @@ func TestMarkdownPreview(t *testing.T) {
 	if !isMarkdown(b) {
 		t.Fatal("notes.md is not recognised as Markdown")
 	}
-	h.keys(press("V", key.ModShortcut, key.ModShift))
 	h.settle()
 	h.shot("md-preview")
 	if !b.previewing() || b.md.doc == nil {
-		t.Fatal("Cmd+Shift+V did not open the preview")
+		t.Fatal("notes.md did not open in preview by default")
 	}
 	d := b.md.doc
 	var images, words int
@@ -273,9 +272,9 @@ func TestLongWordLayoutIsLinear(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "blob.md")
 	os.WriteFile(p, []byte("# Blob\n\n"+strings.Repeat("QUJDRA", 7000)+"\n"), 0o644)
-	h := newHarness(t, dir, p)
 	t0 := time.Now()
-	h.keys(press("V", key.ModShortcut, key.ModShift))
+	h := newHarness(t, dir, p)
+	h.frame()
 	if d := time.Since(t0); d > 2*time.Second {
 		t.Errorf("a 42,000 character word took %v to lay out", d)
 	}
@@ -290,7 +289,7 @@ func TestLongWordLayoutIsLinear(t *testing.T) {
 func TestPreviewRefusesNonWebSchemes(t *testing.T) {
 	dir, p := writeMdFixture(t)
 	h := newHarness(t, dir, p)
-	h.keys(press("V", key.ModShortcut, key.ModShift))
+	h.frame()
 	b := h.a.buf()
 	h.a.followMdLink(b, "file:///Applications/Calculator.app")
 	if !h.a.msgErr || !strings.Contains(h.a.msg, "only opens") {
@@ -301,7 +300,7 @@ func TestPreviewRefusesNonWebSchemes(t *testing.T) {
 func TestJumpToLineLeavesPreview(t *testing.T) {
 	dir, p := writeMdFixture(t)
 	h := newHarness(t, dir, p)
-	h.keys(press("V", key.ModShortcut, key.ModShift))
+	h.frame()
 	h.a.openFile(p, 20, 1)
 	h.frame()
 	if b := h.a.buf(); b.previewing() || b.cur.L != 19 {
@@ -339,7 +338,7 @@ func TestWideTableAndDuplicateHeadings(t *testing.T) {
 	sb.WriteString("\n")
 	os.WriteFile(p, []byte(sb.String()), 0o644)
 	h := newHarness(t, dir, p)
-	h.keys(press("V", key.ModShortcut, key.ModShift))
+	h.frame()
 	b := h.a.buf()
 	d := b.md.doc
 	for _, it := range d.items {
@@ -349,5 +348,33 @@ func TestWideTableAndDuplicateHeadings(t *testing.T) {
 	}
 	if d.anchors["same"] >= d.anchors["same-1"] {
 		t.Errorf("duplicate headings: %v", d.anchors)
+	}
+}
+
+func TestMarkdownDefaultsToPreview(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "README.md")
+	os.WriteFile(p, []byte("# Hello\n\nBody.\n"), 0o644)
+
+	a := newApp(nil, dir, newTheme("catppuccin-mocha"), defaultFontSp)
+	a.noSession = true
+	a.openFile(p, 0, 0)
+	if !a.buf().previewing() {
+		t.Fatal("existing markdown file should open in preview by default")
+	}
+
+	// Opening with a line number should stay in source mode.
+	p2 := filepath.Join(dir, "notes.md")
+	os.WriteFile(p2, []byte("# Notes\n\nLine 3.\n"), 0o644)
+	a.openFile(p2, 3, 1)
+	if a.buf().previewing() {
+		t.Fatal("markdown file opened with :line should stay in source mode")
+	}
+
+	// Creating a brand new markdown file should open in source mode.
+	p3 := filepath.Join(dir, "new.md")
+	a.openFile(p3, 0, 0)
+	if a.buf().previewing() {
+		t.Fatal("new non-existent markdown file should open in source mode")
 	}
 }

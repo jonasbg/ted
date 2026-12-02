@@ -77,7 +77,8 @@ type App struct {
 	done     chan struct{}
 	stopOnce sync.Once
 	listener net.Listener
-	focusedA bool // atomic-like mirror of focused under mu for ticker throttling
+	focusedA   bool // atomic-like mirror of focused under mu for ticker/Wayland gating
+	seenFocusA bool // true once the first ConfigEvent has reported focus state
 
 	files          []string
 	filesLoading   bool
@@ -187,8 +188,16 @@ func (a *App) stop() {
 func (a *App) post(v any) {
 	a.mu.Lock()
 	a.pending = append(a.pending, v)
+	// On Wayland (Hyprland/Omarchy), invalidating an occluded/unfocused window
+	// repeatedly exhausts the EGL swapchain (unreleased buffers) and blocks
+	// eglSwapBuffers, preventing Gio from answering xdg_wm_base.ping and
+	// triggering "app is not responding" notifications. Queue events quietly
+	// while unfocused and flush them on focus return (except openEvent, which
+	// explicitly raises the window).
+	_, isOpen := v.(openEvent)
+	shouldInvalidate := isOpen || !a.seenFocusA || a.focusedA
 	a.mu.Unlock()
-	if a.w != nil {
+	if shouldInvalidate && a.w != nil {
 		a.w.Invalidate()
 	}
 }
@@ -287,7 +296,9 @@ func (a *App) open(path string, line, col int, preview bool) bool {
 		}
 		return false
 	}
+	isNew := false
 	if _, err := os.Stat(path); os.IsNotExist(err) {
+		isNew = true
 		a.setMsg("New file: %s (created when you save)", a.rel(path))
 	}
 	b.preview = preview
@@ -304,6 +315,8 @@ func (a *App) open(path string, line, col int, preview bool) bool {
 	if line > 0 {
 		b.diskLines()
 		a.gotoPos(b, line, col)
+	} else if !isNew && isMarkdown(b) && len(b.text()) > 0 {
+		b.md = &mdState{on: true, hoverLink: -1, sync: -1}
 	}
 	a.tree.reveal(path)
 	a.refreshGutter(b)
@@ -803,19 +816,21 @@ func (a *App) startTicker() {
 	go func() {
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
-		ticks := 0
 		for {
 			select {
 			case <-a.done:
 				return
 			case <-t.C:
-				ticks++
 				a.mu.Lock()
 				foc := a.focusedA
+				seen := a.seenFocusA
 				a.mu.Unlock()
-				// Throttle background wakeups when the window is unfocused
-				// to avoid unnecessary GPU redraws and battery drain.
-				if !foc && ticks%5 != 0 {
+				// Don't wake or commit frames while unfocused: on Wayland an
+				// occluded window stops getting wl_buffer.release callbacks, so
+				// background redraws would stall eglSwapBuffers and trip the
+				// compositor's unresponsive-window watchdog. Focus return
+				// immediately posts a catch-up tick.
+				if seen && !foc {
 					continue
 				}
 				a.post(tickEvent{})

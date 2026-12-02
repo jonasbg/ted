@@ -164,7 +164,9 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 				if alpha > 0 {
 					fill(ops, row, withA(th.gitNew, alpha))
 				}
-				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(33 * time.Millisecond)})
+				if a.focused {
+					gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(33 * time.Millisecond)})
+				}
 			} else {
 				b.flashAt = time.Time{}
 			}
