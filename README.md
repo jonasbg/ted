@@ -23,10 +23,23 @@ there instead of starting another window.
 - Preview tabs, as in VS Code: a single click shows a file in an italic
   preview tab that the next click replaces. Double-click the file or tab, or
   edit the file, to keep it open.
-- Source control (read-only, Cmd/Ctrl+Shift+G): staged, unstaged and
-  untracked files, each opening a coloured diff. History (Cmd/Ctrl+Shift+H)
-  lists commits; click one to see its message, stats and full diff. Diff
-  views refresh as files change.
+- Review (read-only, Cmd/Ctrl+Shift+G): merges **Working**, **Branch** and
+  **Commits** (Cmd/Ctrl+Shift+H) into one sidebar. Working lists staged,
+  unstaged, conflicted and untracked files; Branch shows files changed against
+  the default branch above an interactive multi-lane **Branch Tree** of
+  branches, commits, merges and ref pills; clicking any commit expands its
+  changed files inline. Diffs use the target file's syntax highlighting,
+  highlight exact changed words within a line, show target line numbers and
+  refresh as files change. Double-click or press Enter on any diff line to
+  jump straight to that line in the file, press F7 / Shift+F7 to move between
+  hunks, and press Cmd/Ctrl+Shift+C to copy a `path:Lstart-Lend` reference.
+- In-file change indicators: open files show git gutter bars (added, modified,
+  deleted) and full-width green/red change blocks in the minimap, with a
+  clickable `Changes (N)` item in the status bar to open the file's diff.
+- Welcome screen and folder opening: started without arguments, ted shows
+  **Open Folder** and **Open File** buttons alongside your recent folders and
+  files. Press Cmd/Ctrl+Shift+O for the system folder picker, or Cmd/Ctrl+O
+  to open any file or folder by path (with `~` expansion).
 - File tree with git status colours. You can create, rename and delete files,
   and toggle dotfiles.
 - Syntax highlighting for about 250 languages. Large files are highlighted
@@ -50,8 +63,9 @@ there instead of starting another window.
   lists, quotes, highlighted code blocks and local images. YAML (`---`) or
   TOML (`+++`) frontmatter shows as a table of keys above the document, with
   lists as tags. Drag to select text in the preview, Shift+click to extend,
-  Cmd/Ctrl+A for all, and Cmd/Ctrl+C to copy it. Settings can make Markdown
-  files open in the preview. Links open in the
+  Cmd/Ctrl+A for all, and Cmd/Ctrl+C to copy it. Existing Markdown files open
+  in the preview by default (Settings can turn this off, and `file.md:line` or
+  new empty files open in source). Links open in the
   browser, `#anchors` scroll, and relative `.md` links open in ted. Double-click
   the preview to jump to that place in the source; Esc goes back. Mermaid
   blocks are shown as source. A web link on a line of its own becomes a card
@@ -85,9 +99,9 @@ there instead of starting another window.
   unsaved edits included.
 - Files changed on disk, for example by an AI agent, git or a formatter,
   reload automatically if you have no unsaved edits. Only the changed region
-  is replaced, so the cursor stays put, and **undo restores your previous
-  text**. If you do have unsaved edits, ted warns you and asks before
-  overwriting.
+  is replaced and briefly highlighted so you see what moved, the cursor stays
+  put, and **undo restores your previous text**. If you do have unsaved edits,
+  ted warns you and asks before overwriting.
 - Hot exit: close the window any time. Open tabs and unsaved edits come back
   the next time you open the project.
 - On macOS, the title bar is hidden in the Ghostty style: the traffic lights
