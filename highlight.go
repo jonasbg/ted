@@ -199,9 +199,58 @@ func (t *Theme) tokenStyle(tt chroma.TokenType) tokStyle {
 }
 
 // lexerFor picks a lexer by file name, then by content.
+// looksLikeMarkdown spots Markdown by its syntax: headings, fences, lists,
+// links, emphasis, tables, quotes and frontmatter. One kind alone proves
+// little ("# " starts shell and YAML comments too), so it takes a heading
+// with a fence, link or emphasis, or any three kinds.
+func looksLikeMarkdown(sample string) bool {
+	var heading, fence, list, link, emph, table, quote, front bool
+	lines := strings.Split(sample, "\n")
+	if len(lines) > 2 && strings.TrimRight(lines[0], "\r") == "---" {
+		for _, l := range lines[1:] {
+			if strings.TrimRight(l, "\r") == "---" {
+				front = true
+				break
+			}
+		}
+	}
+	for _, l := range lines {
+		t := strings.TrimLeft(l, " ")
+		switch {
+		case strings.HasPrefix(l, "#"):
+			h := strings.TrimLeft(l, "#")
+			heading = heading || len(l)-len(h) <= 6 && strings.HasPrefix(h, " ") && strings.TrimSpace(h) != ""
+		case strings.HasPrefix(t, "```"), strings.HasPrefix(t, "~~~"):
+			fence = true
+		case strings.HasPrefix(t, "- "), strings.HasPrefix(t, "* "), strings.HasPrefix(t, "+ "):
+			list = true
+		case strings.HasPrefix(l, "> "):
+			quote = true
+		case strings.HasPrefix(t, "|") && (strings.Contains(t, "|---") || strings.Contains(t, "| ---") || strings.Contains(t, "|:--")):
+			table = true
+		}
+		if i := strings.Index(l, "]("); i > 0 && strings.Contains(l[:i], "[") && strings.Contains(l[i:], ")") {
+			link = true
+		}
+		if i := strings.Index(l, "**"); i >= 0 && i+2 < len(l) && l[i+2] != ' ' && strings.Contains(l[i+2:], "**") {
+			emph = true
+		}
+	}
+	kinds := 0
+	for _, k := range []bool{heading, fence, list, link, emph, table, quote, front} {
+		if k {
+			kinds++
+		}
+	}
+	return heading && (fence || link || emph) || kinds >= 3
+}
+
 func lexerFor(path string, sample string) chroma.Lexer {
 	base := filepath.Base(path)
 	l := lexers.Match(base)
+	if l == nil && base != strings.ToLower(base) {
+		l = lexers.Match(strings.ToLower(base)) // README.MD, NOTES.Markdown
+	}
 	if l == nil {
 		switch strings.ToLower(base) {
 		case "dockerfile", "containerfile":
@@ -230,8 +279,16 @@ func lexerFor(path string, sample string) chroma.Lexer {
 			l = lexers.Get("perl")
 		}
 	}
+	if l == nil && looksLikeMarkdown(sample) {
+		l = lexers.Get("markdown")
+	}
 	if l == nil && sample != "" {
 		l = lexers.Analyse(sample)
+		// chroma's GDScript analyser claims all sorts of text, Markdown
+		// above all; real GDScript files are recognised by their .gd name
+		if l != nil && strings.HasPrefix(l.Config().Name, "GDScript") {
+			l = nil
+		}
 	}
 	if l == nil {
 		return nil
