@@ -20,7 +20,7 @@ import (
 	"gioui.org/unit"
 )
 
-var version = "0.4.0"
+var version = "0.4.1"
 
 const defaultFontSp = 14
 
@@ -228,6 +228,7 @@ func openWindow(root string, targets []target) *App {
 	a.startTicker()
 	a.refreshGit()
 	a.loadFiles()
+	a.syncProcessDir()
 
 	close(setup)
 	a.w.Invalidate()
@@ -248,6 +249,9 @@ func (a *App) loop(setup <-chan struct{}) error {
 				a.mu.Lock()
 				a.focused = a.focusedA
 				a.mu.Unlock()
+				if a.focused {
+					a.syncProcessDir()
+				}
 			default:
 			}
 		}
@@ -267,6 +271,7 @@ func (a *App) loop(setup <-chan struct{}) error {
 					// Catch up on disk edits, theme changes, and git updates
 					// that happened while unfocused.
 					a.focused = true
+					a.syncProcessDir()
 					a.post(tickEvent{})
 					a.refreshGit()
 					a.w.Invalidate()
@@ -299,6 +304,44 @@ func (a *App) loop(setup <-chan struct{}) error {
 				a.platformEvent(e)
 			}
 		}
+	}
+}
+
+var (
+	processDirMu   sync.Mutex
+	lastProcessDir string
+)
+
+// workDir returns the directory representing this window's current context:
+// the project root when a folder is open, or the active file's directory.
+func (a *App) workDir() string {
+	if a.root != "" {
+		return a.root
+	}
+	if b := a.buf(); b != nil && b.path != "" {
+		return filepath.Dir(b.path)
+	}
+	return ""
+}
+
+// syncProcessDir updates the process working directory to match this window's
+// workDir so external tools (like opening a terminal in the focused window's
+// directory via /proc/<pid>/cwd) inherit the active folder.
+func (a *App) syncProcessDir() {
+	if a.w == nil {
+		return
+	}
+	dir := a.workDir()
+	if dir == "" {
+		return
+	}
+	processDirMu.Lock()
+	defer processDirMu.Unlock()
+	if dir == lastProcessDir {
+		return
+	}
+	if err := os.Chdir(dir); err == nil {
+		lastProcessDir = dir
 	}
 }
 

@@ -1027,6 +1027,9 @@ func (a *App) frame(gtx layout.Context) {
 	}
 	title := a.title
 	a.updateTitle()
+	if a.focused {
+		a.syncProcessDir()
+	}
 	// AppKit re-lays out the title bar on resize and title changes, which
 	// resets the traffic lights; put them back.
 	if sz := [2]int{gtx.Constraints.Max.X, gtx.Constraints.Max.Y}; sz != a.lastSize || title != a.title {

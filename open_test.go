@@ -79,3 +79,27 @@ func TestLoadRecentsFromSessions(t *testing.T) {
 		t.Fatalf("recent files = %v, want [%s %s]", files, f2, f1)
 	}
 }
+
+func TestWorkDir(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(file, []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &App{th: newTheme("catppuccin-mocha"), tree: newTree(""), noSession: true}
+	if got := a.workDir(); got != "" {
+		t.Fatalf("empty workDir = %q, want empty", got)
+	}
+
+	a.openFile(file, 0, 0)
+	if got := a.workDir(); got != dir {
+		t.Fatalf("file-only workDir = %q, want %q", got, dir)
+	}
+
+	root := t.TempDir()
+	a.root = root
+	if got := a.workDir(); got != root {
+		t.Fatalf("project workDir = %q, want %q", got, root)
+	}
+}
