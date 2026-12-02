@@ -348,7 +348,7 @@ func TestHorizontalScrollByMouse(t *testing.T) {
 	dir := t.TempDir()
 	long := strings.Repeat("x", 300)
 	short := strings.Repeat("short\n", 200)
-	p := filepath.Join(dir, "w.txt")
+	p := filepath.Join(dir, "w.log") // not prose, so its lines don't wrap
 	os.WriteFile(p, []byte(short+long+"\nend\n"), 0o644)
 	h := newHarness(t, dir, p)
 	ed := h.a.ui.text

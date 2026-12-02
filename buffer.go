@@ -96,10 +96,11 @@ type Buffer struct {
 
 	version int // bumped on every change; used by the highlighter
 	hl      *highlightState
-	csv     *csvState  // set for delimited files (rainbow columns)
-	md      *mdState   // Markdown preview, once opened
-	image   *imageView // set for image files, shown instead of text
-	b64     []b64Span  // base64 decoded in place (Cmd/Ctrl+click)
+	csv     *csvState   // set for delimited files (rainbow columns)
+	md      *mdState    // Markdown preview, once opened
+	wrap    *wrapLayout // soft-wrapped rows, while the lines wrap
+	image   *imageView  // set for image files, shown instead of text
+	b64     []b64Span   // base64 decoded in place (Cmd/Ctrl+click)
 	// jsonView: minified JSON on disk, shown formatted (not an edit).
 	// jsonRaw: the user asked to see this file as it is on disk.
 	jsonView, jsonRaw bool

@@ -28,29 +28,43 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 	gutterW := (digits+3)*charW + gtx.Dp(6)
 	u.gutter = image.Rect(r.Min.X, r.Min.Y, r.Min.X+gutterW, r.Max.Y)
 	u.text = image.Rect(r.Min.X+gutterW, r.Min.Y, r.Max.X, r.Max.Y)
-	minimap := a.showMinimap(gtx, r.Dx())
+	wrap := a.wrapping(b)
+	minimap := a.showMinimap(gtx, r.Dx()) && !wrap
 	if minimap {
 		u.text.Max.X -= gtx.Dp(minimapDp)
 	}
 	viewH := r.Dy()
 	textW := u.text.Dx() - u.padLeft - gtx.Dp(14)
+	var wl *wrapLayout
 	maxVy := float32(max(0, (len(b.lines)-1)*lineH))
-
 	// the widest line bounds horizontal scrolling
-	maxVx := float32(max(0, b.maxCols()*charW+8*charW-textW))
+	maxVx := float32(0)
+	if wrap {
+		wl = b.wrapFor(textW / charW)
+		maxVy = float32(max(0, (wl.total()-1)*lineH))
+		b.vx = 0
+	} else {
+		b.wrap = nil
+		maxVx = float32(max(0, b.maxCols()*charW+8*charW-textW))
+	}
+	// caretRow is the screen row of the caret
+	caretRow := b.cur.L
+	if wl != nil {
+		caretRow = wl.rowOf[b.cur.L] + wl.rowIn(b.cur.L, b.cur.C)
+	}
 	a.editorPointer(gtx, b, maxVy, maxVx)
 	a.scroll.tick(gtx, b, &b.vy, maxVy)
 
 	// scroll to keep the caret in view
 	if b.centerOnCursor {
 		b.centerOnCursor = false
-		b.vy = float32(b.cur.L*lineH - viewH/2 + lineH)
+		b.vy = float32(caretRow*lineH - viewH/2 + lineH)
 		a.follow = true
 	}
 	if a.follow {
 		a.follow = false
 		margin := float32(min(3*lineH, viewH/4))
-		cy := float32(b.cur.L * lineH)
+		cy := float32(caretRow * lineH)
 		if cy < b.vy+margin {
 			b.vy = cy - margin
 		}
@@ -58,6 +72,9 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 			b.vy = cy + float32(lineH+u.padTop) - float32(viewH) + margin
 		}
 		cx := float32(visCol(b.lines[b.cur.L], b.cur.C) * charW)
+		if wrap {
+			cx = 0
+		}
 		if cx < b.vx {
 			b.vx = max(0, cx-float32(8*charW))
 		}
@@ -73,10 +90,35 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 		}
 		a.lastScrollBuf, a.lastVy, a.lastVx = b, b.vy, b.vx
 	}
-	first := int(b.vy) / lineH
+	first := int(b.vy) / lineH // first screen row
 	off := int(b.vy) % lineH
 	b.scrollY = first
+	if wl != nil {
+		b.scrollY, _ = wl.lineAt(first)
+	}
 	visible := viewH/lineH + 2
+	// rows on screen: line, rune range, visual columns and indent of each
+	type screenRow struct {
+		li, s, e, sVC, eVC, ind, k int
+		last                       bool
+	}
+	rows := make([]screenRow, 0, visible)
+	if wl != nil {
+		if first < wl.total() {
+			li, k := wl.lineAt(first)
+			for len(rows) < visible && li < len(b.lines) {
+				s, e, sVC, eVC, ind, last := wl.span(b.lines[li], li, k)
+				rows = append(rows, screenRow{li, s, e, sVC, eVC, ind, k, last})
+				if k++; last {
+					li, k = li+1, 0
+				}
+			}
+		}
+	} else {
+		for i := 0; i < visible && first+i < len(b.lines); i++ {
+			rows = append(rows, screenRow{li: first + i, e: len(b.lines[first+i]), last: true})
+		}
+	}
 
 	// pointer target over the whole editor
 	st := clip.Rect(r).Push(ops)
@@ -123,20 +165,35 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 	}
 
 	xs := u.text.Min.X + u.padLeft - int(b.vx)
-	colX := func(vc int) int { return xs + vc*charW }
-	c0 := int(b.vx)/charW - 2
-	c1 := c0 + textW/charW + 6
-
+	baseX := func(vc int) int { return xs + vc*charW }
 	ts := clip.Rect(u.text).Push(ops)
-	for i := 0; i < visible; i++ {
-		li := first + i
-		if li >= len(b.lines) {
-			break
-		}
+	for i, sr := range rows {
+		li := sr.li
 		line := b.lines[li]
 		y := r.Min.Y + u.padTop + i*lineH - off
 		baseline := y + (lineH-(u.codeAsc+u.codeDesc))/2 + u.codeAsc
 		row := image.Rect(u.text.Min.X, y, u.text.Max.X, y+lineH)
+		// colX places a visual column of this line on this row
+		colX := func(vc int) int { return xs + (sr.ind+vc-sr.sVC)*charW }
+		c0 := int(b.vx)/charW - 2
+		c1 := c0 + textW/charW + 6
+		// hl fills a highlight from x0 to x1, kept within this row's part of the line
+		lo, hi := u.text.Min.X, u.text.Max.X
+		if wl != nil {
+			c0, c1 = sr.sVC, sr.eVC-1
+			if sr.k > 0 {
+				lo = colX(sr.sVC)
+			}
+			if !sr.last {
+				hi = colX(sr.eVC)
+			}
+		}
+		hl := func(x0, y0, x1, y1 int, c color.NRGBA) {
+			x0, x1 = max(x0, lo), min(x1, hi)
+			if x1 > x0 {
+				fill(ops, image.Rect(x0, y0, x1, y1), c)
+			}
+		}
 
 		if li == b.cur.L && !hasSel && editorFocused {
 			fill(ops, row, th.curLine)
@@ -159,13 +216,13 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 				ec = sp.c.C
 			}
 			x0, x1 := colX(visCol(line, sc)), colX(visCol(line, ec))
-			fill(ops, image.Rect(x0, y, x1, y+lineH), withA(th.accent, 0x1c))
-			fill(ops, image.Rect(x0, y+lineH-gtx.Dp(1), x1, y+lineH), withA(th.accent, 0x80))
+			hl(x0, y, x1, y+lineH, withA(th.accent, 0x1c))
+			hl(x0, y+lineH-gtx.Dp(1), x1, y+lineH, withA(th.accent, 0x80))
 		}
 		// indent guides
 		ind := indentCols(b, li)
 		for k := 0; k*iw < ind; k++ {
-			gx := colX(k * iw)
+			gx := baseX(k * iw)
 			if gx >= u.text.Min.X {
 				fill(ops, image.Rect(gx, y, gx+1, y+lineH), th.indentGuide)
 			}
@@ -187,7 +244,7 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 			if !editorFocused && a.focus != focusFind {
 				col = th.selInactive
 			}
-			fill(ops, image.Rect(x0, y, x1, y+lineH), col)
+			hl(x0, y, x1, y+lineH, col)
 		}
 		// CSV cell block
 		if b.csv != nil {
@@ -247,6 +304,9 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 				if vc >= c0 && startVC <= c1 {
 					p := Pos{li, i}
 					mr := image.Rect(colX(startVC), y+1, colX(vc), y+lineH-1)
+					if mr.Min.X < lo || mr.Max.X > hi {
+						mr.Min.X, mr.Max.X = max(mr.Min.X, lo), min(mr.Max.X, hi)
+					}
 					if hasSel && p == selS {
 						if a.find != nil {
 							strokeRRect(ops, mr, 2, float32(gtx.Dp(1)), th.matchCur)
@@ -259,7 +319,7 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 			}
 		}
 		for _, p := range brs {
-			if p.L == li {
+			if p.L == li && p.C >= sr.s && (p.C < sr.e || sr.last) {
 				x := colX(visCol(line, p.C))
 				strokeRRect(ops, image.Rect(x, y+1, x+charW, y+lineH-1), 2, float32(gtx.Dp(1)), th.bracket)
 			}
@@ -268,9 +328,10 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 	}
 	// caret
 	u.caret = image.Rectangle{}
-	if cy := b.cur.L - first; cy >= 0 && cy < visible {
+	if cy := caretRow - first; cy >= 0 && cy < len(rows) {
 		y := r.Min.Y + u.padTop + cy*lineH - off
-		x := colX(visCol(b.lines[b.cur.L], b.cur.C))
+		sr := rows[cy]
+		x := xs + (sr.ind+visCol(b.lines[b.cur.L], b.cur.C)-sr.sVC)*charW
 		u.caret = image.Rect(x, y, x+max(2, gtx.Dp(2)), y+lineH)
 		if editorFocused && a.caretVisible(gtx) {
 			fill(ops, u.caret, th.caret)
@@ -284,10 +345,10 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 	// gutter
 	g := u.gutter
 	fill(ops, g, th.bg)
-	for i := 0; i < visible; i++ {
-		li := first + i
-		if li >= len(b.lines) {
-			break
+	for i, sr := range rows {
+		li := sr.li
+		if sr.k > 0 {
+			continue // a wrapped line is numbered on its first row only
 		}
 		y := r.Min.Y + u.padTop + i*lineH - off
 		baseline := y + (lineH-(u.codeAsc+u.codeDesc))/2 + u.codeAsc
@@ -374,7 +435,7 @@ func (a *App) drawLineText(gtx layout.Context, b *Buffer, li int, line []rune, b
 		if r == '\t' {
 			w = tabW - vc%tabW
 		}
-		if vc+w < c0 {
+		if vc < c0 {
 			vc += w
 			continue
 		}
@@ -544,6 +605,21 @@ func (a *App) drawHScrollbar(gtx layout.Context, vx *float32, maxVx float32) {
 func (a *App) posAtPoint(b *Buffer, p f32.Point) Pos {
 	u := &a.ui
 	ly := p.Y - float32(u.editor.Min.Y+u.padTop) + b.vy
+	if w := b.wrap; w != nil && a.wrapping(b) {
+		w = b.wrapFor(w.cols)
+		if ly < 0 && b.vy == 0 {
+			return Pos{0, 0}
+		}
+		row := int(ly) / u.lineH
+		if ly < 0 {
+			row = 0
+		}
+		if row >= w.total() {
+			l := len(b.lines) - 1
+			return Pos{l, len(b.lines[l])}
+		}
+		return w.posAt(b.lines, row, (p.X-float32(u.text.Min.X+u.padLeft))/float32(u.charW))
+	}
 	l := int(ly) / u.lineH
 	if ly < 0 {
 		l = 0

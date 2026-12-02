@@ -112,21 +112,33 @@ func TestSettingsPage(t *testing.T) {
 		t.Fatalf("+ gave font %v (was %v), overlay %v", h.a.fontSp, font, h.a.overlay)
 	}
 	h.settle()
-	r = o.btns[4] // close, -, +, Reset (shown once the size changed), dotfiles
+	r = o.btns[4] // close, -, +, Reset (shown once the size changed), wrap
+	h.click(r.Min.X+r.Dx()/2, r.Min.Y+r.Dy()/2)
+	if !h.a.noWrap {
+		t.Fatal("wrap switch did not turn off")
+	}
+	h.settle()
+	r = o.btns[5] // dotfiles
 	h.click(r.Min.X+r.Dx()/2, r.Min.Y+r.Dy()/2)
 	if !h.a.tree.showHidden {
 		t.Fatal("dotfiles switch did not turn on")
 	}
 	h.settle()
-	r = o.btns[5] // link cards and web images
+	r = o.btns[6] // Markdown opens in the preview
+	h.click(r.Min.X+r.Dx()/2, r.Min.Y+r.Dy()/2)
+	if !h.a.mdOpen {
+		t.Fatal("preview switch did not turn on")
+	}
+	h.settle()
+	r = o.btns[7] // link cards and web images
 	h.click(r.Min.X+r.Dx()/2, r.Min.Y+r.Dy()/2)
 	if !h.a.noWeb {
 		t.Fatal("web content switch did not turn off")
 	}
 	if isMac {
-		// 6 is Make default: never click it here, it changes this machine's defaults
+		// 8 is Make default: never click it here, it changes this machine's defaults
 		h.settle()
-		r = o.btns[7]
+		r = o.btns[9]
 		h.click(r.Min.X+r.Dx()/2, r.Min.Y+r.Dy()/2)
 		if !o.showTypes {
 			t.Fatal("Show types did not open the list")
