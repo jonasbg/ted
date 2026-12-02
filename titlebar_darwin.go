@@ -64,6 +64,19 @@ static void tedStyleWindow(CFTypeRef viewRef, CGFloat barHeight, int tedDebug, C
 	});
 }
 
+// tedSetDockIcon sets the Dock and app switcher icon from PNG data. A ted
+// started from the terminal runs outside ted.app, so macOS would show a
+// generic executable icon instead.
+static void tedSetDockIcon(const void *png, int n) {
+	NSData *data = [NSData dataWithBytes:png length:n];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		NSImage *img = [[NSImage alloc] initWithData:data];
+		if (img != nil) {
+			[NSApplication sharedApplication].applicationIconImage = img;
+		}
+	});
+}
+
 // tedObserveLaunch writes a byte to fd when the app finishes launching.
 // AppKit hands over the files it was opened with before that.
 static void tedObserveLaunch(int fd) {
@@ -86,9 +99,13 @@ static void tedSetTitle(CFTypeRef viewRef, const char *title) {
 import "C"
 
 import (
+	"bytes"
+	"image/png"
 	"os"
 	"syscall"
 	"unsafe"
+
+	"github.com/jonasbg/ted/internal/icon"
 
 	"gioui.org/app"
 	"gioui.org/io/event"
@@ -164,4 +181,20 @@ func appLaunched() <-chan struct{} {
 	}
 	C.tedObserveLaunch(C.int(fd))
 	return ch
+}
+
+// setDockIcon gives a ted started outside its app bundle ted's icon in the
+// Dock and the app switcher. In the bundle macOS takes it from Info.plist.
+func setDockIcon() {
+	if inAppBundle() {
+		return
+	}
+	go func() {
+		var buf bytes.Buffer
+		if png.Encode(&buf, icon.Render(512)) != nil {
+			return
+		}
+		b := buf.Bytes()
+		C.tedSetDockIcon(unsafe.Pointer(&b[0]), C.int(len(b))) // copied before it returns
+	}()
 }
