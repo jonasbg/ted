@@ -20,7 +20,7 @@ import (
 	"gioui.org/unit"
 )
 
-var version = "0.3.11"
+var version = "0.3.12"
 
 const defaultFontSp = 14
 
