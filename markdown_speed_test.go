@@ -36,7 +36,7 @@ func TestMarkdownPreviewSpeed(t *testing.T) {
 	t.Logf("document: %d KB, %d lines", sb.Len()>>10, len(b.lines))
 
 	t0 := time.Now()
-	h.keys(press("V", key.ModShortcut, key.ModShift))
+	h.settle()
 	t.Logf("open preview (parse + layout + first frames): %v, %d items", time.Since(t0), len(b.md.doc.items))
 
 	// layout only, warm text cache

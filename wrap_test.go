@@ -55,6 +55,9 @@ func TestSoftWrapInMarkdown(t *testing.T) {
 
 	h := newHarness(t, dir, code, md)
 	b := h.a.buf()
+	if b.previewing() {
+		h.a.toggleMarkdownPreview() // test soft wrap in source mode
+	}
 	h.settle()
 	h.shot("wrap-1-markdown")
 	if !h.a.wrapping(b) || b.wrap == nil {

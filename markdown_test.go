@@ -194,7 +194,6 @@ func TestMarkdownDoubleClickJumpsToSource(t *testing.T) {
 	dir, p := writeMdFixture(t)
 	h := newHarness(t, dir, p)
 	b := h.a.buf()
-	h.keys(press("V", key.ModShortcut, key.ModShift))
 	h.settle()
 	// find the block for the ordered list ("1. one" is source line 23)
 	var y int
@@ -222,7 +221,6 @@ func TestMarkdownNarrowTable(t *testing.T) {
 	h := newHarness(t, dir, p)
 	h.sz = image.Pt(900, 1500)
 	h.a.showSidebar = false
-	h.keys(press("V", key.ModShortcut, key.ModShift))
 	h.settle()
 	h.shot("md-narrow")
 	b := h.a.buf()

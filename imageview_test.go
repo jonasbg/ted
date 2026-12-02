@@ -114,7 +114,6 @@ func TestLinkCards(t *testing.T) {
 	doc := "# Links\n\n<" + srv.URL + "/article>\n\nInline [link](" + srv.URL + "/article) stays text.\n\n<" + srv.URL + "/plain>\n"
 	os.WriteFile(p, []byte(doc), 0o644)
 	h := newHarness(t, dir, p)
-	h.keys(press("V", key.ModShortcut, key.ModShift))
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		h.settle()

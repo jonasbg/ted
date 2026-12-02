@@ -124,10 +124,10 @@ func TestSettingsPage(t *testing.T) {
 		t.Fatal("dotfiles switch did not turn on")
 	}
 	h.settle()
-	r = o.btns[6] // Markdown opens in the preview
+	r = o.btns[6] // Markdown opens in the preview (defaults to on)
 	h.click(r.Min.X+r.Dx()/2, r.Min.Y+r.Dy()/2)
-	if !h.a.mdOpen {
-		t.Fatal("preview switch did not turn on")
+	if h.a.mdOpen {
+		t.Fatal("preview switch did not turn off")
 	}
 	h.settle()
 	r = o.btns[7] // link cards and web images
