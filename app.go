@@ -138,6 +138,8 @@ type App struct {
 
 	// web content for Markdown previews (link cards, remote images)
 	noWeb   bool
+	noWrap  bool // Markdown and text files scroll sideways instead of wrapping
+	mdOpen  bool // Markdown files open in the preview
 	og      map[string]*ogCard
 	webImgs map[string]*webImage
 	webVer  int
@@ -148,7 +150,7 @@ func newApp(w *app.Window, root string, th *Theme, fontSp float32) *App {
 }
 
 func newAppWithFonts(w *app.Window, root string, th *Theme, fontSp float32, fonts [nFaces]font.Font) *App {
-	a := &App{w: w, th: th, root: root, showSidebar: root != "", sidebarDp: 250, fontSp: fontSp, follow: true, done: make(chan struct{})}
+	a := &App{w: w, th: th, root: root, showSidebar: root != "", sidebarDp: 250, fontSp: fontSp, follow: true, mdOpen: true, done: make(chan struct{})}
 	a.tc = newTextCacheWithFonts(fonts, func() {
 		if a.w != nil {
 			a.w.Invalidate()
@@ -296,12 +298,14 @@ func (a *App) open(path string, line, col int, preview bool) bool {
 		}
 		return false
 	}
-	isNew := false
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		isNew = true
+	_, statErr := os.Stat(path)
+	if os.IsNotExist(statErr) {
 		a.setMsg("New file: %s (created when you save)", a.rel(path))
 	}
 	b.preview = preview
+	if a.mdOpen && line <= 0 && isMarkdown(b) && statErr == nil && len(b.text()) > 0 {
+		b.md = &mdState{on: true, hoverLink: -1, sync: -1}
+	}
 	a.placeBuffer(b, preview)
 	a.focus = focusEditor
 	b.resolveLexer()
@@ -315,8 +319,6 @@ func (a *App) open(path string, line, col int, preview bool) bool {
 	if line > 0 {
 		b.diskLines()
 		a.gotoPos(b, line, col)
-	} else if !isNew && isMarkdown(b) && len(b.text()) > 0 {
-		b.md = &mdState{on: true, hoverLink: -1, sync: -1}
 	}
 	a.tree.reveal(path)
 	a.refreshGutter(b)

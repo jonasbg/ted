@@ -7,6 +7,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -20,6 +21,7 @@ import (
 	"unicode"
 
 	"gioui.org/f32"
+	"gioui.org/io/clipboard"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
@@ -64,8 +66,12 @@ type mdState struct {
 	astSrc    []byte
 	astRoot   gast.Node
 	astLines  []int
+	astFront  []fmEntry // the file's frontmatter, shown above the document
 	clickPos  image.Point
 	clickTime time.Time
+
+	sel     mdSelection // selected text in the preview
+	dragPos f32.Point   // pointer while selecting, in window coordinates
 }
 
 var mdParser = goldmark.New(goldmark.WithExtensions(east.GFM)).Parser()
@@ -158,6 +164,7 @@ type mdItem struct {
 	rad  int
 	img  *mdImage
 	src  image.Rectangle // part of img to show; empty means all of it
+	cont bool            // text that continues the line before, wrapped to fit
 }
 
 // textAt places text with its baseline at (x, baseline); bottom is the
@@ -225,12 +232,12 @@ func (a *App) toggleMarkdownPreview() {
 			}
 			line = bl.line
 		}
-		b.vy = float32(line * a.ui.lineH)
+		b.vy = a.lineTop(b, line)
 		a.follow = false
 	}
 	// free the layout, images and highlighting until the preview is back
-	md.doc, md.images, md.spans = nil, nil, nil
-	md.astRoot, md.astSrc, md.astLines = nil, nil, nil
+	md.doc, md.images, md.spans, md.sel = nil, nil, nil, mdSelection{}
+	md.astRoot, md.astSrc, md.astLines, md.astFront = nil, nil, nil, nil
 }
 
 func (a *App) mdBodyPx(gtx layout.Context) int { return gtx.Sp(unit.Sp(a.fontSp + 1)) }
@@ -253,6 +260,7 @@ func (a *App) drawMarkdown(gtx layout.Context, b *Buffer) {
 	if md.doc == nil || md.key != k {
 		md.doc = a.layoutMarkdown(gtx, b, cw, px)
 		md.key = k
+		md.sel = mdSelection{} // its places point into the old layout
 	}
 	d := md.doc
 	if md.anchor != "" {
@@ -280,7 +288,7 @@ func (a *App) drawMarkdown(gtx layout.Context, b *Buffer) {
 		return image.Pt(int(p.X)-ox, int(p.Y)-oy+int(md.vy))
 	}
 	for {
-		ev, ok := gtx.Event(pointer.Filter{Target: &md.tag, Kinds: pointer.Press | pointer.Move | pointer.Leave | pointer.Scroll,
+		ev, ok := gtx.Event(pointer.Filter{Target: &md.tag, Kinds: pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel | pointer.Move | pointer.Leave | pointer.Scroll,
 			ScrollX: pointer.ScrollRange{Min: -1 << 20, Max: 1 << 20}, ScrollY: pointer.ScrollRange{Min: -1 << 20, Max: 1 << 20}})
 		if !ok {
 			break
@@ -294,6 +302,16 @@ func (a *App) drawMarkdown(gtx layout.Context, b *Buffer) {
 			md.hoverLink = -1
 		case pointer.Move:
 			md.hoverLink = d.linkAt(toContent(e.Position))
+		case pointer.Drag:
+			if md.sel.dragging {
+				md.dragPos = e.Position
+				if hp, ok := a.mdHit(d, toContent(e.Position)); ok {
+					md.sel.moved = md.sel.moved || hp != md.sel.b
+					md.sel.b = hp
+				}
+			}
+		case pointer.Release, pointer.Cancel:
+			md.sel.dragging = false
 		case pointer.Press:
 			a.scroll.stop()
 			if e.Buttons != pointer.ButtonPrimary {
@@ -305,9 +323,18 @@ func (a *App) drawMarkdown(gtx layout.Context, b *Buffer) {
 				a.followMdLink(b, d.links[i].dest)
 				continue
 			}
-			dbl := gtx.Now.Sub(md.clickTime) < 450*time.Millisecond &&
+			dbl := gtx.Now.Sub(md.clickTime) < 450*time.Millisecond && !md.sel.moved &&
 				abs(p.X-md.clickPos.X) <= gtx.Dp(12) && abs(p.Y-md.clickPos.Y) <= gtx.Dp(12)
 			md.clickPos, md.clickTime = p, gtx.Now
+			// start a selection, or extend it with Shift
+			if hp, ok := a.mdHit(d, p); ok {
+				if !e.Modifiers.Contain(key.ModShift) {
+					md.sel.a = hp
+				}
+				md.sel.b = hp
+				md.sel.dragging, md.sel.moved = true, false
+				md.dragPos = e.Position
+			}
 			if dbl {
 				md.clickTime = time.Time{}
 				line := 0
@@ -322,18 +349,39 @@ func (a *App) drawMarkdown(gtx layout.Context, b *Buffer) {
 			}
 		}
 	}
+	// keep selecting while the drag is held above or below the view
+	if md.sel.dragging && (md.dragPos.Y < float32(r.Min.Y) || md.dragPos.Y > float32(r.Max.Y)) {
+		step := float32(u.lineH) / 2
+		if md.dragPos.Y < float32(r.Min.Y) {
+			md.vy -= step * (1 + (float32(r.Min.Y)-md.dragPos.Y)/20)
+		} else {
+			md.vy += step * (1 + (md.dragPos.Y-float32(r.Max.Y))/20)
+		}
+		md.vy = max(0, min(maxVy, md.vy))
+		if hp, ok := a.mdHit(d, toContent(md.dragPos)); ok {
+			md.sel.b, md.sel.moved = hp, true
+		}
+		gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(16 * time.Millisecond)})
+	}
 	a.scroll.tick(gtx, md, &md.vy, maxVy)
 	md.vy = max(0, min(maxVy, md.vy))
 
 	st := clip.Rect(r).Push(ops)
 	event.Op(ops, &md.tag)
-	pointer.CursorDefault.Add(ops)
+	pointer.CursorText.Add(ops)
 	top, bot := int(md.vy)-gtx.Dp(4), int(md.vy)+viewH
 	base := image.Pt(ox, oy-int(md.vy))
 	for i := range d.items {
 		it := &d.items[i]
 		if it.r.Max.Y < top || it.top() > bot {
 			continue
+		}
+		if it.kind == miText {
+			if from, to, ok := mdSelRange(&md.sel, i, it); ok {
+				t, bt := a.mdItemBand(it)
+				x0, x1 := it.r.Min.X+a.mdTextX(it, from), it.r.Min.X+a.mdTextX(it, to)
+				fill(ops, image.Rect(x0, t, x1, bt).Add(base), th.selection)
+			}
 		}
 		a.paintMdItem(ops, it, base)
 	}
@@ -464,9 +512,22 @@ func openURL(u string) {
 
 // mdKeyPress handles keys while the preview has focus. It reports false for
 // keys the editor should handle after switching back to the source.
-func (a *App) mdKeyPress(b *Buffer, e key.Event) bool {
+func (a *App) mdKeyPress(gtx layout.Context, b *Buffer, e key.Event) bool {
 	md := b.md
 	sc := e.Modifiers.Contain(key.ModShortcut)
+	switch {
+	case sc && e.Name == "C":
+		if t := a.mdSelText(md); t != "" {
+			gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(t))})
+		}
+		return true
+	case sc && e.Name == "A":
+		md.selectAll()
+		return true
+	case e.Name == key.NameEscape && !md.sel.empty():
+		md.sel = mdSelection{}
+		return true
+	}
 	step := float32(a.ui.lineH * 3)
 	page := float32(max(a.ui.editor.Dy()-a.ui.lineH*3, a.ui.lineH))
 	end := float32(1 << 30)
@@ -545,13 +606,19 @@ type mdLayout struct {
 	codePx     int
 	lineStarts []int
 	first      bool
-	trail      int // space the last block left below itself
+	trail      int  // space the last block left below itself
+	soft       bool // the next text item continues a wrapped line
 }
 
 func (a *App) layoutMarkdown(gtx layout.Context, b *Buffer, width, px int) *mdDoc {
 	md := b.md
 	if md.astRoot == nil || md.astVer != b.version {
 		src := []byte(b.text())
+		md.astFront = nil
+		if fm, rest, ok := splitFrontmatter(src); ok {
+			md.astFront = parseFrontmatter(fm, src[0] == '+')
+			src = rest
+		}
 		md.astSrc = src
 		md.astRoot = mdParser.Parse(gtext.NewReader(src))
 		ls := []int{0}
@@ -570,6 +637,7 @@ func (a *App) layoutMarkdown(gtx layout.Context, b *Buffer, width, px int) *mdDo
 	if b.path != "" {
 		l.dir = filepath.Dir(b.path)
 	}
+	l.frontmatter(md.astFront, 0, width)
 	for n := md.astRoot.FirstChild(); n != nil; n = n.NextSibling() {
 		l.block(n, 0, width, l.th.fg)
 	}
@@ -591,7 +659,12 @@ func (l *mdLayout) after(v int) {
 	l.trail = v
 }
 
-func (l *mdLayout) add(it mdItem) { l.doc.items = append(l.doc.items, it) }
+func (l *mdLayout) add(it mdItem) {
+	if it.kind == miText && l.soft {
+		it.cont, l.soft = true, false
+	}
+	l.doc.items = append(l.doc.items, it)
+}
 
 // srcLine returns the 0-based source line where n starts.
 func (l *mdLayout) srcLine(n gast.Node) int {
@@ -1234,6 +1307,7 @@ func (l *mdLayout) flow(runs []mdRun, x0, w, px, lh int, align xast.Alignment) i
 		sw := tc.width(f, rpx, s)
 		if x > x0 && x+sw > x0+w {
 			endLine()
+			l.soft = true
 			s = strings.TrimLeft(s, " ")
 			if s == "" {
 				return
@@ -1255,6 +1329,7 @@ func (l *mdLayout) flow(runs []mdRun, x0, w, px, lh int, align xast.Alignment) i
 				if acc+rw > x0+w-x && i > start {
 					l.putText(string(rs[start:i]), st, f, rpx, x, baseline(), lh, y)
 					endLine()
+					l.soft = true
 					start, acc = i, 0
 				}
 				acc += rw
@@ -1270,6 +1345,7 @@ func (l *mdLayout) flow(runs []mdRun, x0, w, px, lh int, align xast.Alignment) i
 		switch {
 		case r.br:
 			endLine()
+			l.soft = false
 		case r.check != 0:
 			s := px * 85 / 100
 			bx, by := x, baseline()-asc*80/100
@@ -1343,6 +1419,7 @@ func (l *mdLayout) flow(runs []mdRun, x0, w, px, lh int, align xast.Alignment) i
 	if !empty || x > x0 {
 		endLine()
 	}
+	l.soft = false
 	return y - l.y
 }
 

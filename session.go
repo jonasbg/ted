@@ -38,6 +38,8 @@ type sessionFile struct {
 	Font    float32      `json:"font"`
 	Dotfile bool         `json:"dotfiles,omitempty"`
 	NoWeb   bool         `json:"no_web,omitempty"`
+	NoWrap  bool         `json:"no_wrap,omitempty"`
+	MdOpen  bool         `json:"md_preview,omitempty"`
 	Tabs    []sessionTab `json:"tabs"`
 }
 
@@ -61,7 +63,7 @@ func sessionPath(root string) string {
 func (a *App) sessionSignature() string {
 	var sb strings.Builder
 	showHidden := a.tree != nil && a.tree.showHidden
-	fmt.Fprintf(&sb, "%d|%v|%v|%v|%v|", a.active, a.showSidebar, a.fontSp, showHidden, a.noWeb)
+	fmt.Fprintf(&sb, "%d|%v|%v|%v|%v|%v|%v|", a.active, a.showSidebar, a.fontSp, showHidden, a.noWeb, a.noWrap, a.mdOpen)
 	for _, b := range a.bufs {
 		fmt.Fprintf(&sb, "%s:%d:%v:%d:%v;", b.path, b.cur.L, b.dirty(), b.version, b.previewing())
 	}
@@ -127,7 +129,7 @@ func (a *App) sessionSnapshotDeferred() (uint64, sessionFile, []pendingTab) {
 	a.sessionSig = a.sessionSignature()
 	a.sessionSeq++
 	showHidden := a.tree != nil && a.tree.showHidden
-	s := sessionFile{Root: a.root, Active: a.active, Sidebar: a.showSidebar, Width: a.sidebarDp, Font: a.fontSp, Dotfile: showHidden, NoWeb: a.noWeb}
+	s := sessionFile{Root: a.root, Active: a.active, Sidebar: a.showSidebar, Width: a.sidebarDp, Font: a.fontSp, Dotfile: showHidden, NoWeb: a.noWeb, NoWrap: a.noWrap, MdOpen: a.mdOpen}
 	var pending []pendingTab
 	for _, b := range a.bufs {
 		t := sessionTab{Path: b.path, Line: b.cur.L + 1, Col: b.cur.C + 1, Vy: b.vy, CRLF: b.crlf, Preview: b.preview, Md: b.previewing()}
@@ -222,6 +224,8 @@ func (a *App) restoreSession(root string, unsavedOnly bool) {
 		a.fontSp = s.Font
 	}
 	a.noWeb = s.NoWeb
+	a.noWrap = s.NoWrap
+	a.mdOpen = s.MdOpen
 	if s.Dotfile && !a.tree.showHidden {
 		a.setDotfiles(true)
 	}
@@ -269,6 +273,9 @@ func (a *App) restoreSession(root string, unsavedOnly bool) {
 		b.cur = b.clamp(Pos{t.Line - 1, t.Col - 1})
 		b.selecting = false
 		b.vy = t.Vy
+		if !t.Md && b.md != nil {
+			b.md.on = false // closed in source view: keep it that way
+		}
 		if t.Md {
 			if b.path == "" {
 				// an untitled buffer is Markdown only by choice; that choice

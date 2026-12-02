@@ -280,7 +280,7 @@ func (a *App) onKey(gtx layout.Context, e key.Event) {
 		return // nothing to edit in an image
 	}
 	if b.previewing() && a.focus != focusFind {
-		if a.mdKeyPress(b, e) {
+		if a.mdKeyPress(gtx, b, e) {
 			return
 		}
 	}
@@ -458,14 +458,14 @@ func (a *App) editorKey(gtx layout.Context, b *Buffer, e key.Event) {
 			a.follow = false
 		default:
 			vertical = true
-			move(func() { b.vmove(d) })
+			move(func() { a.vmove(b, d) })
 		}
 	case key.NamePageUp:
 		vertical = true
-		move(func() { b.vmove(-page); b.vy -= float32(page * a.ui.lineH) })
+		move(func() { a.vmove(b, -page); b.vy -= float32(page * a.ui.lineH) })
 	case key.NamePageDown:
 		vertical = true
-		move(func() { b.vmove(page); b.vy += float32(page * a.ui.lineH) })
+		move(func() { a.vmove(b, page); b.vy += float32(page * a.ui.lineH) })
 	case key.NameHome:
 		move(func() {
 			if sc || m.Contain(key.ModCtrl) {

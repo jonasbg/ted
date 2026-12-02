@@ -111,6 +111,7 @@ func main() {
 	}
 
 	go registerBundle()
+	setDockIcon()
 
 	explicit := os.Getenv("TED_THEME") != ""
 	flag.Visit(func(f *flag.Flag) {

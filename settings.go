@@ -150,12 +150,18 @@ func (a *App) drawSettings(gtx layout.Context, o *Overlay) {
 					pill(image.Rect(minus.Min.X-gtx.Dp(10)-rw, y, minus.Min.X-gtx.Dp(10), y+ctlH), "Reset", false, func() { a.fontSp = defaultFontSp })
 				}
 			},
+		}, {
+			label: "Wrap lines in Markdown and text files", help: "Long lines wrap at the window edge. Code never wraps",
+			draw: func(r image.Rectangle) { toggle(r, !a.noWrap, func(on bool) { a.noWrap = !on }) },
 		}}},
 		{"File tree", []settingsRow{{
 			label: "Show dotfiles", help: "Names starting with a dot. Press . in the file tree to toggle",
 			draw: func(r image.Rectangle) { toggle(r, a.tree.showHidden, a.setDotfiles) },
 		}}},
 		{"Markdown preview", []settingsRow{{
+			label: "Open Markdown files in preview", help: sc + "+Shift+V switches to the source",
+			draw: func(r image.Rectangle) { toggle(r, a.mdOpen, func(on bool) { a.mdOpen = on }) },
+		}, {
 			label: "Link cards and web images", help: "Fetches pages linked on a line of their own, and remote images",
 			draw: func(r image.Rectangle) {
 				toggle(r, !a.noWeb, func(on bool) {
