@@ -128,6 +128,8 @@ type App struct {
 
 	// web content for Markdown previews (link cards, remote images)
 	noWeb   bool
+	noWrap  bool // Markdown and text files scroll sideways instead of wrapping
+	mdOpen  bool // Markdown files open in the preview
 	og      map[string]*ogCard
 	webImgs map[string]*webImage
 	webVer  int
@@ -275,10 +277,14 @@ func (a *App) open(path string, line, col int, preview bool) bool {
 		}
 		return false
 	}
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	_, statErr := os.Stat(path)
+	if os.IsNotExist(statErr) {
 		a.setMsg("New file: %s (created when you save)", a.rel(path))
 	}
 	b.preview = preview
+	if a.mdOpen && line <= 0 && isMarkdown(b) && statErr == nil {
+		b.md = &mdState{on: true, hoverLink: -1, sync: -1}
+	}
 	a.placeBuffer(b, preview)
 	a.focus = focusEditor
 	b.resolveLexer()

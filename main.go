@@ -20,7 +20,7 @@ import (
 	"gioui.org/unit"
 )
 
-var version = "0.3.11"
+var version = "0.3.12"
 
 const defaultFontSp = 14
 
@@ -111,6 +111,7 @@ func main() {
 	}
 
 	go registerBundle()
+	setDockIcon()
 
 	explicit := os.Getenv("TED_THEME") != ""
 	flag.Visit(func(f *flag.Flag) {

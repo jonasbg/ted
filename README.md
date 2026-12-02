@@ -35,6 +35,10 @@ there instead of starting another window.
   bracket and quote pairing, bracket matching, indent guides, comment toggle,
   moving and duplicating lines, and selecting the next occurrence. Input
   methods and dead keys work through the platform text-input system.
+- Markdown and text files (`.txt`, `.rst`, `.adoc`, `.org`) wrap long lines
+  at the window edge, with list items and quotes continuing under their
+  text. Up and Down move by screen row. Code never wraps, and Settings
+  turns wrapping off.
 - CSV and TSV files get rainbow columns, with the delimiter sniffed from the
   file (`,` `;` tab `|`). Alt+drag selects a block of cells, Alt+click on a
   header selects the whole column, and clicking line numbers selects rows.
@@ -43,7 +47,11 @@ there instead of starting another window.
   ready to paste into a spreadsheet.
 - Markdown preview (Cmd/Ctrl+Shift+V, or "Preview" in the status bar),
   drawn natively: headings, emphasis, tables with column alignment, task
-  lists, quotes, highlighted code blocks and local images. Links open in the
+  lists, quotes, highlighted code blocks and local images. YAML (`---`) or
+  TOML (`+++`) frontmatter shows as a table of keys above the document, with
+  lists as tags. Drag to select text in the preview, Shift+click to extend,
+  Cmd/Ctrl+A for all, and Cmd/Ctrl+C to copy it. Settings can make Markdown
+  files open in the preview. Links open in the
   browser, `#anchors` scroll, and relative `.md` links open in ted. Double-click
   the preview to jump to that place in the source; Esc goes back. Mermaid
   blocks are shown as source. A web link on a line of its own becomes a card
