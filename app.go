@@ -66,33 +66,35 @@ type App struct {
 
 	overlay *Overlay
 	find    *FindBar
+	job     *findJob
 	findBuf *Buffer
 	findVer int
 	lastQ   []rune // last search, for find-next and match highlights
 
 	closedTabs []target // recently closed files, for Cmd/Ctrl+Shift+T
 
-	mu       sync.Mutex
-	pending  []any
-	done     chan struct{}
-	stopOnce sync.Once
-	listener net.Listener
+	mu         sync.Mutex
+	pending    []any
+	done       chan struct{}
+	stopOnce   sync.Once
+	listener   net.Listener
 	focusedA   bool // atomic-like mirror of focused under mu for ticker/Wayland gating
 	seenFocusA bool // true once the first ConfigEvent has reported focus state
 
-	files          []string
-	filesLoading   bool
-	treeLoading    bool
-	searchScope    searchScope // Cmd+K scope last chosen with Tab
-	lastGitRefresh time.Time
-	gitBusy        bool
-	gitAgain       bool // a refresh was asked for while one ran; rerun when it lands
-	branch         string
-	tickN          int
-	sessionSig     string
-	sessionSeq     uint64     // last session snapshot taken (UI goroutine)
-	sessionMu      sync.Mutex // serializes session file writes
-	sessionDone    uint64     // newest snapshot written, under sessionMu
+	files           []string
+	filesLoading    bool
+	treeLoading     bool
+	searchScope     searchScope // Cmd+K scope last chosen with Tab
+	lastGitRefresh  time.Time
+	gitBusy         bool
+	gitAgain        bool // a refresh was asked for while one ran; rerun when it lands
+	branch          string
+	tickN           int
+	sessionSig      string
+	sessionBackings map[string]bool
+	sessionSeq      uint64     // last session snapshot taken (UI goroutine)
+	sessionMu       sync.Mutex // serializes session file writes
+	sessionDone     uint64     // newest snapshot written, under sessionMu
 
 	lineCopy    string
 	pasteTarget focusArea
@@ -169,6 +171,7 @@ func newAppWithFonts(w *app.Window, root string, th *Theme, fontSp float32, font
 // stop tears down background goroutines and the IPC socket when a window closes.
 func (a *App) stop() {
 	a.stopOnce.Do(func() {
+		a.cancelFind()
 		if a.done != nil {
 			close(a.done)
 		}
@@ -303,13 +306,13 @@ func (a *App) open(path string, line, col int, preview bool) bool {
 		a.setMsg("New file: %s (created when you save)", a.rel(path))
 	}
 	b.preview = preview
-	if a.mdOpen && line <= 0 && isMarkdown(b) && statErr == nil && len(b.text()) > 0 {
+	if b.large == nil && a.mdOpen && line <= 0 && isMarkdown(b) && statErr == nil && len(b.text()) > 0 {
 		b.md = &mdState{on: true, hoverLink: -1, sync: -1}
 	}
 	a.placeBuffer(b, preview)
 	a.focus = focusEditor
 	b.resolveLexer()
-	if b.hl.lexer != nil && len(b.lines) < 20000 {
+	if b.large == nil && b.hl.lexer != nil && b.lineCount() < 20000 {
 		// highlight small files before the first paint to avoid a flash
 		if t := b.text(); len(t) < 128<<10 {
 			b.hl.spans = computeSpans(b.hl.lexer, a.th, t)
@@ -343,7 +346,7 @@ func (a *App) placeBuffer(b *Buffer, preview bool) {
 	case pi >= 0:
 		a.bufs[pi] = b
 		a.active = pi
-	case cb != nil && cb.path == "" && cb.virtualKey == "" && !cb.dirty() && len(cb.lines) == 1 && len(cb.lines[0]) == 0:
+	case cb != nil && cb.path == "" && cb.virtualKey == "" && !cb.dirty() && cb.lineCount() == 1 && len(cb.line(0)) == 0:
 		a.bufs[a.active] = b
 	default:
 		a.bufs = append(a.bufs, b)
@@ -388,7 +391,8 @@ func (a *App) closeBuffer(i int) {
 			a.closedTabs = a.closedTabs[len(a.closedTabs)-20:]
 		}
 	}
-	a.bufs = append(a.bufs[:i], a.bufs[i+1:]...)
+	a.cancelFind()
+	a.bufs = slices.Delete(a.bufs, i, i+1)
 	if a.active >= len(a.bufs) {
 		a.active = len(a.bufs) - 1
 	} else if a.active > i {
@@ -592,7 +596,9 @@ func (a *App) quit() {
 			return
 		}
 	}
-	a.saveSession()
+	if !a.saveSession() {
+		return
+	}
 	if a.w != nil {
 		a.w.Perform(system.ActionClose)
 	}
@@ -624,6 +630,9 @@ func (a *App) scheduleHighlight(b *Buffer, visibleLines int) {
 		return
 	}
 	size := 0
+	if b.large != nil {
+		size = fullHighlightBytes + 1
+	}
 	for _, l := range b.lines {
 		size += len(l) + 1
 		if size > fullHighlightBytes {
@@ -634,18 +643,18 @@ func (a *App) scheduleHighlight(b *Buffer, visibleLines int) {
 	if !windowed && h.version == b.version && !h.windowed {
 		return
 	}
-	from, to := 0, len(b.lines)
+	from, to := 0, b.lineCount()
 	if windowed {
-		top, bot := b.scrollY, min(len(b.lines), b.scrollY+visibleLines+1)
+		top, bot := b.scrollY, min(b.lineCount(), b.scrollY+visibleLines+1)
 		if h.version == b.version && h.windowed && top >= h.from && bot <= h.from+len(h.spans) {
 			return
 		}
 		from = max(0, top-hlWindowMargin)
-		to = min(len(b.lines), bot+hlWindowMargin)
+		to = min(b.lineCount(), bot+hlWindowMargin)
 	}
 	// Line slices are immutable once created, so cloning only the slice headers
 	// lets text serialization happen off the UI goroutine.
-	lines := slices.Clone(b.lines[from:to])
+	lines := slices.Clone(b.lineRange(from, to))
 	h.running = true
 	ver, lexer, th := b.version, h.lexer, a.th
 	go func() {
@@ -712,7 +721,7 @@ func (a *App) refreshGutter(b *Buffer) {
 	g.running = true
 	root, path, ver, head := a.tree.gitRoot, b.path, b.version, a.scm.head
 	untracked := a.tree.git[path] == '?'
-	lineCount := len(b.lines)
+	lineCount := b.lineCount()
 	go func() {
 		var marks map[int]byte
 		var hunks []int
@@ -765,6 +774,10 @@ func (a *App) checkDisk() {
 				b.conflict = true
 				a.setErr("%s changed on disk while you have unsaved edits", b.name())
 			}
+			continue
+		}
+		if b.large != nil || (canMap && st.Size() > mapThreshold) {
+			a.reloadMapped(b)
 			continue
 		}
 		if st.Size() > asyncReloadSize {
@@ -1070,4 +1083,27 @@ func (a *App) stateSig() frameSig {
 		s.ver, s.cur, s.anchor, s.sel2, s.preview = b.version, b.cur, b.anchor, b.selecting, b.preview
 	}
 	return s
+}
+
+// Reload a mapped document without materializing either version.
+func (a *App) reloadMapped(b *Buffer) {
+	if b.reloading {
+		return
+	}
+	b.reloading = true
+	path, version := b.path, b.version
+	go func() {
+		fresh, err := loadBuffer(path)
+		a.post(func() {
+			b.reloading = false
+			if err != nil || fresh.modTime.IsZero() || b.version != version || b.dirty() || b.path != path || !slices.Contains(a.bufs, b) {
+				return
+			}
+			b.applyDocument(fresh)
+			a.refreshGutter(b)
+			if b == a.buf() {
+				a.setMsg("%s changed on disk and was reloaded (undo restores the previous text)", b.name())
+			}
+		})
+	}()
 }

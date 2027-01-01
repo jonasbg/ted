@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -207,5 +208,22 @@ func TestTextSerializesUnicodeAndLineEndings(t *testing.T) {
 		if got := b.text(); got != input {
 			t.Errorf("text() = %q, want %q", got, input)
 		}
+	}
+}
+
+func TestSplitLinesBlocks(t *testing.T) {
+	// Cross several block boundaries, including a standalone long line.
+	s := strings.Repeat("café\n\n世界\n", 3000) + strings.Repeat("x", 65536) + "\n\xff\nend\n"
+	lines := splitLines(s)
+	want := strings.Split(s, "\n")
+	if len(lines) != len(want) {
+		t.Fatalf("got %d lines, want %d", len(lines), len(want))
+	}
+	for i, line := range lines {
+		if string(line) != string([]rune(want[i])) {
+			t.Fatalf("line %d changed", i)
+		}
+		// Appending to one line must never overwrite a neighbouring line.
+		_ = append(line, '!')
 	}
 }

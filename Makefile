@@ -4,10 +4,18 @@ LDFLAGS := -s -w
 UNAME   := $(shell uname -s)
 APPDIR  := $(HOME)/Applications
 
-.PHONY: build app install test clean
+.PHONY: build pgo app install test clean
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o ted .
+
+# Train on synthetic editor workloads. Keep the profile out of normal builds.
+pgo:
+	mkdir -p build
+	go test -pgo=off -run '^$$' \
+		-bench 'Benchmark(MappedIndex|SplitLines|BufferText$$|BufferMaxCols|BufferTypeAtMiddle|BufferEnterAtMiddle|CSVSpansFrame)' \
+		-benchtime=500ms -cpuprofile=build/editor.pprof -o build/ted.test .
+	go build -trimpath -pgo=build/editor.pprof -ldflags "$(LDFLAGS)" -o build/ted-pgo .
 
 # macOS app bundle, so ted shows up in Spotlight, Launchpad, Raycast and the Dock
 app: build

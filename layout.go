@@ -566,7 +566,7 @@ func (a *App) drawStatus(gtx layout.Context) {
 	// right side; the items are buttons, like VS Code's status bar
 	var right, ids []string
 	if b != nil {
-		pos := fmt.Sprintf("Ln %d, Col %d", b.cur.L+1, visCol(b.lines[b.cur.L], b.cur.C)+1)
+		pos := fmt.Sprintf("Ln %d, Col %d", b.cur.L+1, visCol(b.line(b.cur.L), b.cur.C)+1)
 		if b.hasSel() {
 			s, e := b.selRange()
 			n := b.offsetOf(e) - b.offsetOf(s)

@@ -116,6 +116,35 @@ whether HTML files open in Ted.
 
 Press **F1** for all shortcuts.
 
+## Large files
+
+On Linux and macOS, Ted automatically uses a memory-mapped snapshot for
+regular files larger than 64 MiB. It indexes every 128th line on open and
+decodes UTF-8 lines as needed. A line-based piece table keeps edits separate
+from the snapshot. Saves stream the pieces to a temporary file before
+renaming it. Large deletions and the most recent external reload can be
+undone without copying all the text into the undo history.
+
+Find searches mapped files in parallel. The first match appears as soon as
+its position is known, while counting continues in the background. Typing
+more characters cancels stale work and skips blocks with no matches for
+the previous prefix. Next and Previous reuse the counts until the text or
+query changes. Lowercase queries ignore case. An uppercase letter switches
+to exact case.
+
+Ted takes a private snapshot so other programs can safely replace or truncate
+the original. Linux tries a filesystem reflink first. Otherwise, allow space
+for a copy in Ted's cache or the temporary directory. If that directory is
+memory-backed, the copy uses system memory outside Ted's resident set.
+Snapshots are unmapped when no longer referenced and collected. Hot exit
+also stores a recovery copy in the session cache while edits are unsaved.
+Keep that cache until your changes are saved. Use `ted -w` to skip sessions.
+
+Mapped files open in source view without soft wrapping. The first open
+still scans the file. A single very long line can be expensive to display
+or edit. Copying large selections, explicitly formatting JSON or opening a
+Markdown preview can still materialize the selected text or entire document.
+
 ## Omarchy
 
 On [Omarchy](https://omarchy.org), ted follows the desktop. It reads the
@@ -168,6 +197,19 @@ sudo apt install gcc pkg-config libwayland-dev libx11-dev libx11-xcb-dev \
 ```
 
 Optional: `ripgrep` for faster, .gitignore-aware search.
+
+### Profile-guided build
+
+Run `make pgo` to train Go's compiler on synthetic file loading, sparse indexing, editing,
+display width, text serialization and CSV benchmarks. Run the result with
+`./build/ted-pgo path`. On Linux without Vulkan headers, use
+`GOFLAGS=-tags=novulkan make pgo`, as in the Linux release builds.
+
+This target writes the CPU profile and test binary under `build/` and
+leaves the regular build and installed editor alone. Training takes extra
+time and gains vary by workload. To measure line loading separately, run
+`go test -run '^$' -bench BenchmarkSplitLines -benchmem` with the same
+build tags.
 
 ### Default app (macOS)
 

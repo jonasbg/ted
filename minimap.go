@@ -60,7 +60,7 @@ func (a *App) drawMinimap(gtx layout.Context, b *Buffer, maxVy float32) {
 	m.rect = r
 	lh := max(2, gtx.Dp(2)) // minimap line height
 	cw := max(1, gtx.Dp(1)) // minimap column width
-	n := len(b.lines)
+	n := b.lineCount()
 	viewH := float32(r.Dy())
 	contentH := float32(n * lh)
 	// When the file is taller than the minimap, the minimap scrolls too,
@@ -239,10 +239,10 @@ func (a *App) rasterMinimap(b *Buffer, first, rows, w, lh, cw int, findQ []rune)
 
 	for i := 0; i < rows; i++ {
 		li := first + i
-		if li >= len(b.lines) {
+		if li >= b.lineCount() {
 			break
 		}
-		line := b.lines[li]
+		line := b.line(li)
 		y := i * lh
 		if b.diffView {
 			if len(line) > 0 && line[0] == '+' && !(len(line) >= 3 && line[1] == '+' && line[2] == '+') {

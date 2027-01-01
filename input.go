@@ -330,7 +330,7 @@ func (a *App) gotoLinePrompt() {
 	if b == nil {
 		return
 	}
-	a.prompt(fmt.Sprintf("Go to line (1 – %d), or line:column", len(b.lines)), "", false, func(s string) {
+	a.prompt(fmt.Sprintf("Go to line (1 – %d), or line:column", b.lineCount()), "", false, func(s string) {
 		var ln, col int
 		s = strings.TrimSpace(s)
 		if _, err := fmt.Sscanf(strings.Replace(s, ":", " ", 1), "%d %d", &ln, &col); err != nil {
@@ -339,7 +339,7 @@ func (a *App) gotoLinePrompt() {
 			}
 		}
 		if ln < 0 {
-			ln = len(b.lines) + ln + 1
+			ln = b.lineCount() + ln + 1
 		}
 		a.gotoPos(b, ln, max(col, 1))
 	})
@@ -394,7 +394,7 @@ func (a *App) editorKey(gtx layout.Context, b *Buffer, e key.Event) {
 		f()
 	}
 	lineStart := func() {
-		ind := len(leadingWS(b.lines[b.cur.L]))
+		ind := len(leadingWS(b.line(b.cur.L)))
 		if b.cur.C == ind {
 			b.cur.C = 0
 		} else {
@@ -414,19 +414,19 @@ func (a *App) editorKey(gtx layout.Context, b *Buffer, e key.Event) {
 			case b.cur.C > 0:
 				b.cur.C--
 			case b.cur.L > 0:
-				b.cur = Pos{b.cur.L - 1, len(b.lines[b.cur.L-1])}
+				b.cur = Pos{b.cur.L - 1, len(b.line(b.cur.L - 1))}
 			}
 		})
 	case key.NameRightArrow:
 		move(func() {
 			switch {
 			case sc && isMac:
-				b.cur.C = len(b.lines[b.cur.L])
+				b.cur.C = len(b.line(b.cur.L))
 			case word:
 				b.cur = b.wordMove(b.cur, 1)
-			case b.cur.C < len(b.lines[b.cur.L]):
+			case b.cur.C < len(b.line(b.cur.L)):
 				b.cur.C++
-			case b.cur.L < len(b.lines)-1:
+			case b.cur.L < b.lineCount()-1:
 				b.cur = Pos{b.cur.L + 1, 0}
 			}
 		})
@@ -449,8 +449,8 @@ func (a *App) editorKey(gtx layout.Context, b *Buffer, e key.Event) {
 				if d < 0 {
 					b.cur = Pos{0, 0}
 				} else {
-					l := len(b.lines) - 1
-					b.cur = Pos{l, len(b.lines[l])}
+					l := b.lineCount() - 1
+					b.cur = Pos{l, len(b.line(l))}
 				}
 			})
 		case m.Contain(key.ModCtrl) && !isMac:
@@ -477,10 +477,10 @@ func (a *App) editorKey(gtx layout.Context, b *Buffer, e key.Event) {
 	case key.NameEnd:
 		move(func() {
 			if sc || m.Contain(key.ModCtrl) {
-				l := len(b.lines) - 1
-				b.cur = Pos{l, len(b.lines[l])}
+				l := b.lineCount() - 1
+				b.cur = Pos{l, len(b.line(l))}
 			} else {
-				b.cur.C = len(b.lines[b.cur.L])
+				b.cur.C = len(b.line(b.cur.L))
 			}
 		})
 	case key.NameEscape:
@@ -508,12 +508,12 @@ func (a *App) editorKey(gtx layout.Context, b *Buffer, e key.Event) {
 		case sc && shift:
 			b.selecting = false
 			b.cur.C = 0
-			b.insert(append(append([]rune(nil), leadingWS(b.lines[b.cur.L])...), '\n'), "")
-			b.cur = Pos{b.cur.L - 1, len(b.lines[b.cur.L-1])}
+			b.insert(append(append([]rune(nil), leadingWS(b.line(b.cur.L))...), '\n'), "")
+			b.cur = Pos{b.cur.L - 1, len(b.line(b.cur.L - 1))}
 			b.setLastCurA(b.cur)
 		case sc:
 			b.selecting = false
-			b.cur.C = len(b.lines[b.cur.L])
+			b.cur.C = len(b.line(b.cur.L))
 			b.newline()
 		default:
 			b.newline()
@@ -610,7 +610,7 @@ func (a *App) copy(gtx layout.Context, b *Buffer, cut bool) {
 			b.deleteSel()
 		}
 	} else {
-		text = string(b.lines[b.cur.L]) + "\n"
+		text = string(b.line(b.cur.L)) + "\n"
 		a.lineCopy = text
 		if cut {
 			b.deleteLines()
@@ -641,12 +641,12 @@ func (a *App) onPaste(s string) {
 		a.setMsg("Cell selection cleared; paste goes at the caret")
 	}
 	b.breakUndo()
-	wasEmpty := len(b.lines) == 1 && len(b.lines[0]) == 0
+	wasEmpty := b.lineCount() == 1 && len(b.line(0)) == 0
 	if s == a.lineCopy && !b.hasSel() {
 		col := b.cur.C
 		b.cur = Pos{b.cur.L, 0}
 		b.insert([]rune(s), "")
-		b.cur.C = min(col, len(b.lines[b.cur.L]))
+		b.cur.C = min(col, len(b.line(b.cur.L)))
 	} else {
 		b.insert([]rune(s), "")
 	}

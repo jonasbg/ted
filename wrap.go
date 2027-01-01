@@ -41,13 +41,13 @@ func isProse(b *Buffer) bool {
 
 // wrapping reports whether b's lines wrap at the window edge.
 func (a *App) wrapping(b *Buffer) bool {
-	return !a.noWrap && isProse(b) && b.image == nil && b.csv == nil && !b.diffView && len(b.lines) <= maxWrapLines
+	return b != nil && b.large == nil && !a.noWrap && isProse(b) && b.image == nil && b.csv == nil && !b.diffView && b.lineCount() <= maxWrapLines
 }
 
 // wrapFor returns the layout for rows of cols columns, rebuilt if stale.
 func (b *Buffer) wrapFor(cols int) *wrapLayout {
 	cols = max(cols, 8)
-	if w := b.wrap; w != nil && w.ver == b.version && w.cols == cols && len(w.rowOf) == len(b.lines)+1 {
+	if w := b.wrap; w != nil && w.ver == b.version && w.cols == cols && len(w.rowOf) == b.lineCount()+1 {
 		return w
 	}
 	w := b.wrap
@@ -55,14 +55,15 @@ func (b *Buffer) wrapFor(cols int) *wrapLayout {
 		w = &wrapLayout{}
 		b.wrap = w
 	}
-	n := len(b.lines)
+	n := b.lineCount()
 	w.ver, w.cols = b.version, cols
 	w.starts = resize(w.starts, n)
 	w.vcs = resize(w.vcs, n)
 	w.indent = resize(w.indent, n)
 	w.rowOf = resize(w.rowOf, n+1)
 	row := 0
-	for i, line := range b.lines {
+	for i := 0; i < b.lineCount(); i++ {
+		line := b.line(i)
 		w.rowOf[i] = row
 		w.starts[i], w.vcs[i], w.indent[i] = wrapLine(line, cols, w.starts[i][:0], w.vcs[i][:0])
 		row += 1 + len(w.starts[i])
@@ -194,7 +195,7 @@ func (w *wrapLayout) posAt(lines [][]rune, row int, col float32) Pos {
 
 // wrapVmove moves the caret d screen rows, keeping its screen column.
 func (a *App) wrapVmove(b *Buffer, w *wrapLayout, d int) {
-	line := b.lines[b.cur.L]
+	line := b.line(b.cur.L)
 	if b.wantCol < 0 {
 		b.wantCol = w.screenCol(line, b.cur.L, b.cur.C)
 	}
@@ -204,8 +205,8 @@ func (a *App) wrapVmove(b *Buffer, w *wrapLayout, d int) {
 		return
 	}
 	if row >= w.total() {
-		l := len(b.lines) - 1
-		b.cur = Pos{l, len(b.lines[l])}
+		l := b.lineCount() - 1
+		b.cur = Pos{l, len(b.line(l))}
 		return
 	}
 	b.cur = w.posAt(b.lines, row, float32(b.wantCol))
@@ -224,7 +225,7 @@ func (a *App) vmove(b *Buffer, d int) {
 func (a *App) lineTop(b *Buffer, li int) float32 {
 	if a.wrapping(b) && b.wrap != nil {
 		w := b.wrapFor(b.wrap.cols)
-		return float32(w.rowOf[max(0, min(li, len(b.lines)-1))] * a.ui.lineH)
+		return float32(w.rowOf[max(0, min(li, b.lineCount()-1))] * a.ui.lineH)
 	}
 	return float32(li * a.ui.lineH)
 }

@@ -312,8 +312,8 @@ func (b *Buffer) resolveLexer() {
 	h.guessVer = b.version
 	h.resolved = true
 	sample := ""
-	for i := 0; i < len(b.lines) && i < 40; i++ {
-		sample += string(b.lines[i]) + "\n"
+	for i := 0; i < b.lineCount() && i < 40; i++ {
+		sample += string(b.line(i)) + "\n"
 	}
 	if d := csvDelimFor(b.path, sample); d != 0 {
 		b.setCSV(d)

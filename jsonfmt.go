@@ -159,7 +159,7 @@ func unclaimedName(path string) bool {
 // though its name does not say so: a scratch buffer, or a file such as
 // "response" or "dump.txt".
 func (b *Buffer) looksLikeJSON() bool {
-	if b.image != nil || b.virtualKey != "" || isJSONPath(b.path) || !unclaimedName(b.path) {
+	if b.large != nil || b.image != nil || b.virtualKey != "" || isJSONPath(b.path) || !unclaimedName(b.path) {
 		return false
 	}
 	first := ""

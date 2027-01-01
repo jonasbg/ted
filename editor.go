@@ -24,7 +24,7 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 	r := u.editor
 	lineH, charW := u.lineH, u.charW
 
-	digits := max(3, len(strconv.Itoa(len(b.lines))))
+	digits := max(3, len(strconv.Itoa(b.lineCount())))
 	gutterW := (digits+3)*charW + gtx.Dp(6)
 	u.gutter = image.Rect(r.Min.X, r.Min.Y, r.Min.X+gutterW, r.Max.Y)
 	u.text = image.Rect(r.Min.X+gutterW, r.Min.Y, r.Max.X, r.Max.Y)
@@ -36,7 +36,7 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 	viewH := r.Dy()
 	textW := u.text.Dx() - u.padLeft - gtx.Dp(14)
 	var wl *wrapLayout
-	maxVy := float32(max(0, (len(b.lines)-1)*lineH))
+	maxVy := float32(max(0, (b.lineCount()-1)*lineH))
 	// the widest line bounds horizontal scrolling
 	maxVx := float32(0)
 	if wrap {
@@ -45,6 +45,14 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 		b.vx = 0
 	} else {
 		b.wrap = nil
+		if b.large != nil {
+			first := max(0, int(b.vy)/lineH)
+			for i := first; i < min(b.lineCount(), first+viewH/lineH+2); i++ {
+				line := b.line(i)
+				b.widest = max(b.widest, visCol(line, len(line)))
+			}
+			b.widest = max(b.widest, visCol(b.line(b.cur.L), b.cur.C))
+		}
 		maxVx = float32(max(0, b.maxCols()*charW+8*charW-textW))
 	}
 	// caretRow is the screen row of the caret
@@ -71,7 +79,7 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 		if cy+float32(lineH)+float32(u.padTop) > b.vy+float32(viewH)-margin {
 			b.vy = cy + float32(lineH+u.padTop) - float32(viewH) + margin
 		}
-		cx := float32(visCol(b.lines[b.cur.L], b.cur.C) * charW)
+		cx := float32(visCol(b.line(b.cur.L), b.cur.C) * charW)
 		if wrap {
 			cx = 0
 		}
@@ -106,8 +114,8 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 	if wl != nil {
 		if first < wl.total() {
 			li, k := wl.lineAt(first)
-			for len(rows) < visible && li < len(b.lines) {
-				s, e, sVC, eVC, ind, last := wl.span(b.lines[li], li, k)
+			for len(rows) < visible && li < b.lineCount() {
+				s, e, sVC, eVC, ind, last := wl.span(b.line(li), li, k)
 				rows = append(rows, screenRow{li, s, e, sVC, eVC, ind, k, last})
 				if k++; last {
 					li, k = li+1, 0
@@ -115,8 +123,8 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 			}
 		}
 	} else {
-		for i := 0; i < visible && first+i < len(b.lines); i++ {
-			rows = append(rows, screenRow{li: first + i, e: len(b.lines[first+i]), last: true})
+		for i := 0; i < visible && first+i < b.lineCount(); i++ {
+			rows = append(rows, screenRow{li: first + i, e: len(b.line(first + i)), last: true})
 		}
 	}
 
@@ -169,7 +177,7 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 	ts := clip.Rect(u.text).Push(ops)
 	for i, sr := range rows {
 		li := sr.li
-		line := b.lines[li]
+		line := b.line(li)
 		y := r.Min.Y + u.padTop + i*lineH - off
 		baseline := y + (lineH-(u.codeAsc+u.codeDesc))/2 + u.codeAsc
 		row := image.Rect(u.text.Min.X, y, u.text.Max.X, y+lineH)
@@ -360,7 +368,7 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 	if cy := caretRow - first; cy >= 0 && cy < len(rows) {
 		y := r.Min.Y + u.padTop + cy*lineH - off
 		sr := rows[cy]
-		x := xs + (sr.ind+visCol(b.lines[b.cur.L], b.cur.C)-sr.sVC)*charW
+		x := xs + (sr.ind+visCol(b.line(b.cur.L), b.cur.C)-sr.sVC)*charW
 		u.caret = image.Rect(x, y, x+max(2, gtx.Dp(2)), y+lineH)
 		if editorFocused && a.caretVisible(gtx) {
 			fill(ops, u.caret, th.caret)
@@ -441,20 +449,20 @@ func (a *App) drawEditor(gtx layout.Context, b *Buffer) {
 // indentCols is the indentation (in columns) used for indent guides; blank
 // lines borrow it from their neighbours so guides stay continuous.
 func indentCols(b *Buffer, li int) int {
-	line := b.lines[li]
+	line := b.line(li)
 	ws := leadingWS(line)
 	if len(ws) < len(line) {
 		return visCol(line, len(ws))
 	}
 	prev, next := 0, 0
 	for k := li - 1; k >= 0 && k > li-100; k-- {
-		if l := b.lines[k]; len(leadingWS(l)) < len(l) {
+		if l := b.line(k); len(leadingWS(l)) < len(l) {
 			prev = visCol(l, len(leadingWS(l)))
 			break
 		}
 	}
-	for k := li + 1; k < len(b.lines) && k < li+100; k++ {
-		if l := b.lines[k]; len(leadingWS(l)) < len(l) {
+	for k := li + 1; k < b.lineCount() && k < li+100; k++ {
+		if l := b.line(k); len(leadingWS(l)) < len(l) {
 			next = visCol(l, len(leadingWS(l)))
 			break
 		}
@@ -721,8 +729,8 @@ func (a *App) posAtPoint(b *Buffer, p f32.Point) Pos {
 			row = 0
 		}
 		if row >= w.total() {
-			l := len(b.lines) - 1
-			return Pos{l, len(b.lines[l])}
+			l := b.lineCount() - 1
+			return Pos{l, len(b.line(l))}
 		}
 		return w.posAt(b.lines, row, (p.X-float32(u.text.Min.X+u.padLeft))/float32(u.charW))
 	}
@@ -733,15 +741,15 @@ func (a *App) posAtPoint(b *Buffer, p f32.Point) Pos {
 			return Pos{0, 0}
 		}
 	}
-	if l >= len(b.lines) {
-		l = len(b.lines) - 1
-		return Pos{l, len(b.lines[l])}
+	if l >= b.lineCount() {
+		l = b.lineCount() - 1
+		return Pos{l, len(b.line(l))}
 	}
 	vc := (p.X - float32(u.text.Min.X+u.padLeft) + b.vx) / float32(u.charW)
 	if vc < 0 {
 		vc = 0
 	}
-	return Pos{l, colFromVisRound(b.lines[l], vc)}
+	return Pos{l, colFromVisRound(b.line(l), vc)}
 }
 
 func (a *App) editorPointer(gtx layout.Context, b *Buffer, maxVy, maxVx float32) {
@@ -855,10 +863,10 @@ func (a *App) editorClick(b *Buffer, e pointer.Event) {
 	switch {
 	case inGutter:
 		b.anchor = Pos{p.L, 0}
-		if p.L+1 < len(b.lines) {
+		if p.L+1 < b.lineCount() {
 			b.cur = Pos{p.L + 1, 0}
 		} else {
-			b.cur = Pos{p.L, len(b.lines[p.L])}
+			b.cur = Pos{p.L, len(b.line(p.L))}
 		}
 		u.dragAnchorS, u.dragAnchorE = b.anchor, b.cur
 		b.selecting = true
@@ -881,10 +889,10 @@ func (a *App) editorClick(b *Buffer, e pointer.Event) {
 		b.selecting = true
 	case u.clickCount >= 3:
 		b.anchor = Pos{p.L, 0}
-		if p.L+1 < len(b.lines) {
+		if p.L+1 < b.lineCount() {
 			b.cur = Pos{p.L + 1, 0}
 		} else {
-			b.cur = Pos{p.L, len(b.lines[p.L])}
+			b.cur = Pos{p.L, len(b.line(p.L))}
 		}
 		u.dragAnchorS, u.dragAnchorE = b.anchor, b.cur
 		b.selecting = true
@@ -917,10 +925,10 @@ func (a *App) editorDrag(b *Buffer) {
 			b.cur = Pos{p.L, 0}
 		} else {
 			b.anchor = u.dragAnchorS
-			if p.L+1 < len(b.lines) {
+			if p.L+1 < b.lineCount() {
 				b.cur = Pos{p.L + 1, 0}
 			} else {
-				b.cur = Pos{p.L, len(b.lines[p.L])}
+				b.cur = Pos{p.L, len(b.line(p.L))}
 			}
 		}
 	default:
@@ -948,7 +956,7 @@ func (a *App) reportIME(gtx layout.Context) {
 		gtx.Execute(key.SelectionCmd{Tag: &a.keyTag, Range: sel, Caret: caret})
 	}
 	ls := b.offsetOf(Pos{b.cur.L, 0})
-	sn := key.Snippet{Range: key.Range{Start: ls, End: ls + len(b.lines[b.cur.L])}, Text: string(b.lines[b.cur.L])}
+	sn := key.Snippet{Range: key.Range{Start: ls, End: ls + len(b.line(b.cur.L))}, Text: string(b.line(b.cur.L))}
 	if sn != a.imeSnippet {
 		a.imeSnippet = sn
 		gtx.Execute(key.SnippetCmd{Tag: &a.keyTag, Snippet: sn})
@@ -986,10 +994,15 @@ func (a *App) visibleOverflow(b *Buffer) float32 {
 	lineH, charW := max(1, u.lineH), u.charW
 	b.maxCols() // make sure lineWidths is filled
 	first := max(0, int(b.vy)/lineH)
-	last := min(len(b.lineWidths), first+u.text.Dy()/lineH+2)
+	last := min(b.lineCount(), first+u.text.Dy()/lineH+2)
 	widest := 0
 	for i := first; i < last; i++ {
-		widest = max(widest, b.lineWidths[i])
+		if b.large != nil {
+			l := b.line(i)
+			widest = max(widest, visCol(l, len(l)))
+		} else {
+			widest = max(widest, b.lineWidths[i])
+		}
 	}
 	textW := u.text.Dx() - u.padLeft - charW
 	return float32(max(0, widest*charW+2*charW-textW))

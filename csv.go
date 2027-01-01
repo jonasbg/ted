@@ -48,8 +48,8 @@ func (b *Buffer) blockBounds() (r0, r1, c0, c1 int) {
 	r0, r1 = min(k.ar, k.cr), max(k.ar, k.cr)
 	c0, c1 = min(k.ac, k.cc), max(k.ac, k.cc)
 	if k.cols {
-		last := len(b.lines) - 1
-		for last > 0 && len(b.lines[last]) == 0 {
+		last := b.lineCount() - 1
+		for last > 0 && len(b.line(last)) == 0 {
 			last--
 		}
 		r0, r1 = min(1, last), last
@@ -225,7 +225,7 @@ func (t *Theme) rainbow() []color.NRGBA {
 // and the header row is bold. The result is only valid until the next call
 // for the same buffer: callers draw one line before asking for the next.
 func (a *App) csvSpans(b *Buffer, li int) []span {
-	line := b.lines[li]
+	line := b.line(li)
 	pal := a.th.rainbow()
 	cs := b.csv
 	fs := csvFieldsInto(cs.fieldBuf, line, cs.delim)
@@ -270,7 +270,7 @@ func (b *Buffer) eachSelectedCell(f func(line []rune, fl field)) {
 		r0, r1, c0, c1 := b.blockBounds()
 		var fs []field
 		for li := r0; li <= r1; li++ {
-			line := b.lines[li]
+			line := b.line(li)
 			fs = csvFieldsInto(fs, line, b.csv.delim)
 			for c := c0; c <= c1 && c < len(fs); c++ {
 				f(line, fs[c])
@@ -281,7 +281,7 @@ func (b *Buffer) eachSelectedCell(f func(line []rune, fl field)) {
 	s, e := b.selRange()
 	var fs []field
 	for li := s.L; li <= e.L; li++ {
-		line := b.lines[li]
+		line := b.line(li)
 		sc, ec := 0, len(line)
 		if li == s.L {
 			sc = s.C
@@ -396,12 +396,12 @@ func (b *Buffer) columnLabel() string {
 	if cs.colOK && cs.colKey == key {
 		return cs.colLabel
 	}
-	fs := csvFields(b.lines[b.cur.L], cs.delim)
+	fs := csvFields(b.line(b.cur.L), cs.delim)
 	i := fieldAt(fs, b.cur.C)
 	s := "Field " + strconv.Itoa(i+1)
-	if len(b.lines) > 1 {
-		if hs := csvFields(b.lines[0], cs.delim); i < len(hs) {
-			if name := cellText(b.lines[0], hs[i]); name != "" && b.cur.L > 0 {
+	if b.lineCount() > 1 {
+		if hs := csvFields(b.line(0), cs.delim); i < len(hs) {
+			if name := cellText(b.line(0), hs[i]); name != "" && b.cur.L > 0 {
 				if len([]rune(name)) > 24 {
 					name = string([]rune(name)[:23]) + "…"
 				}
@@ -417,7 +417,7 @@ func (b *Buffer) columnLabel() string {
 
 // cellAt is the row and field at a buffer position.
 func (b *Buffer) cellAt(p Pos) (int, int) {
-	return p.L, fieldAt(csvFields(b.lines[p.L], b.csv.delim), p.C)
+	return p.L, fieldAt(csvFields(b.line(p.L), b.csv.delim), p.C)
 }
 
 // startBlock begins a cell selection at p; on the header row it takes
@@ -427,7 +427,7 @@ func (b *Buffer) startBlock(p Pos, extend bool) {
 	if extend && b.csv.block != nil {
 		b.csv.block.cr, b.csv.block.cc = r, c
 	} else {
-		b.csv.block = &cellBlock{ar: r, ac: c, cr: r, cc: c, cols: r == 0 && len(b.lines) > 1}
+		b.csv.block = &cellBlock{ar: r, ac: c, cr: r, cc: c, cols: r == 0 && b.lineCount() > 1}
 	}
 	b.selecting = false
 	b.cur = p
@@ -459,7 +459,7 @@ func (b *Buffer) blockText() string {
 	}
 	var sb strings.Builder
 	for li := r0; li <= r1; li++ {
-		line := b.lines[li]
+		line := b.line(li)
 		fs := csvFields(line, b.csv.delim)
 		for c := c0; c <= c1; c++ {
 			if c > c0 {
@@ -488,7 +488,7 @@ func (b *Buffer) blockCells(li int) []field {
 	if li < r0 || li > r1 {
 		return nil
 	}
-	fs := csvFieldsInto(b.csv.blockBuf, b.lines[li], b.csv.delim)
+	fs := csvFieldsInto(b.csv.blockBuf, b.line(li), b.csv.delim)
 	b.csv.blockBuf = fs
 	if c0 >= len(fs) {
 		return nil

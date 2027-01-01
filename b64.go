@@ -114,7 +114,7 @@ func (a *App) toggleBase64(b *Buffer, p Pos) bool {
 			return true
 		}
 	}
-	line := b.lines[p.L]
+	line := b.line(p.L)
 	var s, e int
 	var orig, text, kind string
 	var enc *base64.Encoding

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -215,5 +216,22 @@ func BenchmarkGitStatus10k(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		status, changes := readGitStatus(root)
 		speedSink = len(status) + len(changes)
+	}
+}
+
+func BenchmarkSplitLines(b *testing.B) {
+	for _, tc := range []struct{ name, line string }{
+		{"ASCII", strings.Repeat("x", 63) + "\n"},
+		{"Unicode", "café 世界 — naïve résumé 🚀\n"},
+		{"Long", strings.Repeat("x", 65535) + "\n"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			s := strings.Repeat(tc.line, (8<<20)/len(tc.line))
+			b.ReportAllocs()
+			b.SetBytes(int64(len(s)))
+			for b.Loop() {
+				splitLines(s)
+			}
+		})
 	}
 }

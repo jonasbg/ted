@@ -575,7 +575,7 @@ func (a *App) overlayAccept() {
 			a.closeOverlay()
 			ok := false
 			if h.buf != nil {
-				ok = a.showBuffer(h.buf) && h.line <= len(h.buf.lines)
+				ok = a.showBuffer(h.buf) && h.line <= h.buf.lineCount()
 				if ok {
 					a.gotoPos(h.buf, h.line, 1)
 				}
@@ -584,11 +584,11 @@ func (a *App) overlayAccept() {
 			}
 			if ok {
 				b := a.buf()
-				col := byteToRuneCol(b.lines[b.cur.L], h.col-1)
+				col := byteToRuneCol(b.line(b.cur.L), h.col-1)
 				q := []rune(o.in.String())
 				a.lastQ = q
 				b.anchor = Pos{b.cur.L, col}
-				b.cur = Pos{b.cur.L, min(len(b.lines[b.cur.L]), col+len(q))}
+				b.cur = Pos{b.cur.L, min(len(b.line(b.cur.L)), col+len(q))}
 				b.selecting = true
 				b.centerOnCursor = true
 			}
@@ -1050,6 +1050,7 @@ func (a *App) openFind(replace bool) {
 }
 
 func (a *App) closeFind() {
+	a.cancelFind()
 	if a.find != nil {
 		a.lastQ = append([]rune(nil), a.find.in.r...)
 	}
@@ -1062,18 +1063,27 @@ func (a *App) findUpdate() {
 	b := a.buf()
 	f := a.find
 	if b == nil || f == nil {
+		a.cancelFind()
 		return
 	}
 	q := f.in.r
 	if len(q) == 0 {
+		a.cancelFind()
 		f.info = ""
 		return
 	}
+	if b.large != nil {
+		a.searchMapped(b, q, b.cur, true, false)
+		return
+	}
+	a.cancelFind()
 	at := Pos{-1, -1}
 	if b.hasSel() {
 		at, _ = b.selRange()
 	}
-	i, t := countMatches(b, q, at)
+	f.setCount(countMatches(b, q, at))
+}
+func (f *FindBar) setCount(i, t int) {
 	switch {
 	case t == 0:
 		f.info = "No results"
@@ -1089,6 +1099,10 @@ func (a *App) findIncremental() {
 	f := a.find
 	q := f.in.r
 	a.lastQ = append([]rune(nil), q...)
+	if b.large != nil && len(q) > 0 {
+		a.searchMapped(b, q, b.clamp(f.origin), true, true)
+		return
+	}
 	if m, ok := findFrom(b, q, f.origin, true); ok && len(q) > 0 {
 		a.selectMatch(b, m, len(q))
 	} else {
@@ -1125,6 +1139,10 @@ func (a *App) findStep(forward bool) {
 		if !forward {
 			from = s
 		}
+	}
+	if b.large != nil {
+		a.searchMapped(b, q, from, forward, true)
+		return
 	}
 	if m, ok := findFrom(b, q, from, forward); ok {
 		a.selectMatch(b, m, len(q))

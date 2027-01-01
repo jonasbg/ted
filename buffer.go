@@ -34,14 +34,16 @@ const (
 )
 
 type edit struct {
-	kind editKind
-	at   Pos
-	text []rune
-	curB Pos // cursor before
-	curA Pos // cursor after
+	table *pieceTable // bulk deletion swaps descriptors during undo and redo
+	kind  editKind
+	at    Pos
+	text  []rune
+	curB  Pos // cursor before
+	curA  Pos // cursor after
 }
 
 type undoGroup struct {
+	swap  *document
 	id    int
 	edits []edit
 	when  time.Time
@@ -55,6 +57,7 @@ type undoGroup struct {
 type Buffer struct {
 	path      string // absolute path, "" for untitled
 	lines     [][]rune
+	large     *pieceTable
 	crlf      bool
 	indent    string // indent unit: "\t" or N spaces
 	mode      os.FileMode
@@ -141,6 +144,9 @@ func loadBuffer(path string) (*Buffer, error) {
 	if st.IsDir() {
 		return nil, errors.New("is a directory")
 	}
+	if canMap && st.Mode().IsRegular() && st.Size() > mapThreshold && int64(int(st.Size())) == st.Size() {
+		return loadMapped(path, st)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -179,6 +185,7 @@ func (b *Buffer) setContentString(s string) {
 	if b.crlf {
 		s = strings.ReplaceAll(s, "\r\n", "\n")
 	}
+	b.large = nil
 	b.lines = splitLines(s)
 	b.lineWidths, b.widthCount = nil, nil
 	b.blockLens = nil
@@ -188,15 +195,41 @@ func (b *Buffer) setContentString(s string) {
 }
 
 func splitLines(s string) [][]rune {
-	parts := strings.Split(s, "\n")
-	lines := make([][]rune, len(parts))
-	for i, p := range parts {
-		lines[i] = []rune(p)
+	// Pack short lines into 32 KiB blocks. An edit replaces a line, so
+	// cap each slice at its end and bound how much a surviving line retains.
+	const block = 8192
+	lines := make([][]rune, strings.Count(s, "\n")+1)
+	var space []rune
+	for i := range lines {
+		line, rest, _ := strings.Cut(s, "\n")
+		if len(line) > block/4 {
+			lines[i] = []rune(line)
+		} else {
+			// A byte is an upper bound of one rune, even for malformed UTF-8.
+			if len(space) < len(line) {
+				space = make([]rune, min(block, len(s)))
+			}
+			n := 0
+			for _, r := range line {
+				space[n] = r
+				n++
+			}
+			lines[i] = space[:n:n]
+			space = space[n:]
+		}
+		s = rest
 	}
 	return lines
 }
 
-func (b *Buffer) text() string { return textOf(b.lines) }
+func (b *Buffer) text() string {
+	if b.large == nil {
+		return textOf(b.lines)
+	}
+	var out strings.Builder
+	_ = b.large.writeTo(&out, false)
+	return out.String()
+}
 
 // textOf joins lines with newlines. Edits replace a line's slice rather
 // than write into it, so a copy of b.lines can be read on another
@@ -265,7 +298,10 @@ func (b *Buffer) save() error {
 	}
 	b.encodeAllSpans()
 	b.jsonView = false // edited: the formatted text is what gets saved
-	data := b.text()
+	var data string
+	if b.large == nil {
+		data = b.text()
+	}
 	if b.crlf {
 		data = strings.ReplaceAll(data, "\n", "\r\n")
 	}
@@ -280,12 +316,20 @@ func (b *Buffer) save() error {
 	// Write atomically: temp file in the same dir, then rename.
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(target)+".ted-*")
 	if err != nil {
+		if b.large != nil {
+			return err
+		}
 		// Directory not writable for temp files; fall back to in-place write.
 		if err2 := os.WriteFile(target, []byte(data), b.mode); err2 != nil {
 			return err2
 		}
 	} else {
-		_, werr := tmp.WriteString(data)
+		var werr error
+		if b.large != nil {
+			werr = b.large.writeTo(tmp, b.crlf)
+		} else {
+			_, werr = tmp.WriteString(data)
+		}
 		cerr := tmp.Close()
 		if werr == nil {
 			werr = cerr
@@ -316,24 +360,32 @@ func (b *Buffer) clamp(p Pos) Pos {
 	if p.L < 0 {
 		return Pos{0, 0}
 	}
-	if p.L >= len(b.lines) {
-		l := len(b.lines) - 1
-		return Pos{l, len(b.lines[l])}
+	if p.L >= b.lineCount() {
+		l := b.lineCount() - 1
+		return Pos{l, len(b.line(l))}
 	}
 	if p.C < 0 {
 		p.C = 0
 	}
-	if p.C > len(b.lines[p.L]) {
-		p.C = len(b.lines[p.L])
+	if p.C > len(b.line(p.L)) {
+		p.C = len(b.line(p.L))
 	}
 	return p
+}
+
+func (b *Buffer) splice(lo, hi int, lines [][]rune) {
+	if b.large != nil {
+		b.large.replace(lo, hi, lines)
+		return
+	}
+	b.lines = slices.Replace(b.lines, lo, hi, lines...)
 }
 
 // rawInsert inserts text at p and returns the end position.
 func (b *Buffer) rawInsert(p Pos, text []rune) Pos {
 	b.noteSpans()
 	b.version++
-	line := b.lines[p.L]
+	line := b.line(p.L)
 	tail := append([]rune(nil), line[p.C:]...)
 	head := line[:p.C]
 	var segs [][]rune
@@ -349,7 +401,7 @@ func (b *Buffer) rawInsert(p Pos, text []rune) Pos {
 		oldLen := len(line)
 		nl := make([]rune, 0, len(head)+len(text)+len(tail))
 		nl = append(append(append(nl, head...), text...), tail...)
-		b.lines[p.L] = nl
+		b.splice(p.L, p.L+1, [][]rune{nl})
 		b.updateBlockSingle(p.L, len(nl)-oldLen)
 		b.updateWidths(p.L, 1, 1)
 		end := Pos{p.L, p.C + len(text)}
@@ -364,7 +416,7 @@ func (b *Buffer) rawInsert(p Pos, text []rune) Pos {
 	last := segs[len(segs)-1]
 	newLines[len(segs)-1] = append(append([]rune(nil), last...), tail...)
 	b.hl.spliceLines(p.L+1, 0, len(segs)-1)
-	b.lines = slices.Replace(b.lines, p.L, p.L+1, newLines...)
+	b.splice(p.L, p.L+1, newLines)
 	b.blockLens = nil
 	b.updateWidths(p.L, 1, len(newLines))
 	end := Pos{p.L + len(segs) - 1, len(last)}
@@ -375,43 +427,52 @@ func (b *Buffer) rawInsert(p Pos, text []rune) Pos {
 func (b *Buffer) textRange(a, c Pos) []rune {
 	a, c = orderPos(a, c)
 	if a.L == c.L {
-		return append([]rune(nil), b.lines[a.L][a.C:c.C]...)
+		return append([]rune(nil), b.line(a.L)[a.C:c.C]...)
 	}
 	var out []rune
-	out = append(out, b.lines[a.L][a.C:]...)
+	out = append(out, b.line(a.L)[a.C:]...)
 	for l := a.L + 1; l < c.L; l++ {
 		out = append(out, '\n')
-		out = append(out, b.lines[l]...)
+		out = append(out, b.line(l)...)
 	}
 	out = append(out, '\n')
-	out = append(out, b.lines[c.L][:c.C]...)
+	out = append(out, b.line(c.L)[:c.C]...)
 	return out
 }
 
-func (b *Buffer) rawDelete(a, c Pos) []rune {
-	a, c = orderPos(a, c)
-	removed := b.textRange(a, c)
+func (b *Buffer) recordDelete(a, c Pos) edit {
+	e := edit{kind: editDelete, at: a, curB: b.cur, curA: a}
+	if b.large != nil && c.L-a.L >= indexStride {
+		// Retain descriptors rather than expanding a huge selection to runes.
+		e.table = b.large.copyTable()
+	} else {
+		e.text = b.textRange(a, c)
+	}
+	b.rawDelete(a, c)
+	return e
+}
+
+func (b *Buffer) rawDelete(a, c Pos) {
 	b.noteSpans()
 	b.version++
 	if len(b.b64) > 0 {
 		b.shiftB64Delete(a, c)
 	}
-	head := b.lines[a.L][:a.C]
-	tail := b.lines[c.L][c.C:]
+	head := b.line(a.L)[:a.C]
+	tail := b.line(c.L)[c.C:]
 	nl := make([]rune, 0, len(head)+len(tail))
 	nl = append(append(nl, head...), tail...)
 	if a.L == c.L {
-		oldLen := len(b.lines[a.L])
-		b.lines[a.L] = nl
+		oldLen := len(b.line(a.L))
+		b.splice(a.L, a.L+1, [][]rune{nl})
 		b.updateBlockSingle(a.L, len(nl)-oldLen)
 		b.updateWidths(a.L, 1, 1)
-		return removed
+		return
 	}
 	b.hl.spliceLines(a.L+1, c.L-a.L, 0)
-	b.lines = slices.Replace(b.lines, a.L, c.L+1, nl)
+	b.splice(a.L, c.L+1, [][]rune{nl})
 	b.blockLens = nil
 	b.updateWidths(a.L, c.L-a.L+1, 1)
-	return removed
 }
 
 // ---- undoable edits ----
@@ -444,12 +505,18 @@ func (b *Buffer) trimUndo() {
 	if len(b.undo) <= 1 {
 		return
 	}
-	total := 0
+	total, reloads := 0, 0
 	for i := len(b.undo) - 1; i >= 0; i-- {
+		if b.undo[i].swap != nil {
+			reloads++
+		}
 		for _, e := range b.undo[i].edits {
 			total += len(e.text)
+			if e.table != nil {
+				total += len(e.table.pieces)*12 + 4096
+			}
 		}
-		if total > maxUndoRunes && i < len(b.undo)-1 {
+		if (total > maxUndoRunes || reloads > 1) && i < len(b.undo)-1 {
 			drop := i + 1
 			for _, g := range b.undo[:drop] {
 				if g.id == b.savedID {
@@ -510,10 +577,9 @@ func (b *Buffer) deleteRange(a, c Pos, kind string) {
 	if a == c {
 		return
 	}
-	curB := b.cur
-	removed := b.rawDelete(a, c)
+	e := b.recordDelete(a, c)
 	b.cur = a
-	b.pushEdit(edit{kind: editDelete, at: a, text: removed, curB: curB, curA: a}, kind)
+	b.pushEdit(e, kind)
 	b.selecting = false
 }
 
@@ -524,11 +590,9 @@ func (b *Buffer) replaceRange(a, c Pos, text []rune) Pos {
 	}
 	a, c = orderPos(a, c)
 	b.breakUndo()
-	curB := b.cur
 	var g []edit
 	if a != c {
-		removed := b.rawDelete(a, c)
-		g = append(g, edit{kind: editDelete, at: a, text: removed, curB: curB, curA: a})
+		g = append(g, b.recordDelete(a, c))
 	}
 	end := a
 	if len(text) > 0 {
@@ -567,10 +631,16 @@ func (b *Buffer) doUndo() bool {
 	g := b.undo[len(b.undo)-1]
 	b.inUndo = true
 	defer func() { b.inUndo = false; b.b64 = slices.Clone(g.before) }()
+	b.undo[len(b.undo)-1] = undoGroup{}
 	b.undo = b.undo[:len(b.undo)-1]
+	if g.swap != nil {
+		b.swapDocument(g.swap)
+	}
 	for i := len(g.edits) - 1; i >= 0; i-- {
-		e := g.edits[i]
-		if e.kind == editInsert {
+		e := &g.edits[i]
+		if e.table != nil {
+			b.swapTable(e)
+		} else if e.kind == editInsert {
 			b.rawDelete(e.at, endOf(e.at, e.text))
 		} else {
 			b.rawInsert(e.at, e.text)
@@ -590,9 +660,16 @@ func (b *Buffer) doRedo() bool {
 	g := b.redo[len(b.redo)-1]
 	b.inUndo = true
 	defer func() { b.inUndo = false; b.b64 = slices.Clone(g.after) }()
+	b.redo[len(b.redo)-1] = undoGroup{}
 	b.redo = b.redo[:len(b.redo)-1]
-	for _, e := range g.edits {
-		if e.kind == editInsert {
+	if g.swap != nil {
+		b.swapDocument(g.swap)
+	}
+	for i := range g.edits {
+		e := &g.edits[i]
+		if e.table != nil {
+			b.swapTable(e)
+		} else if e.kind == editInsert {
 			b.rawInsert(e.at, e.text)
 		} else {
 			b.rawDelete(e.at, endOf(e.at, e.text))
@@ -662,6 +739,17 @@ func (b *Buffer) deleteSel() {
 // edit covering only the changed region, so the cursor stays put and the
 // change can be undone with Ctrl+Z.
 func (b *Buffer) reloadFromDisk() error {
+	if st, err := os.Stat(b.path); b.large != nil || (err == nil && canMap && st.Size() > mapThreshold) {
+		fresh, err := loadBuffer(b.path)
+		if err != nil {
+			return err
+		}
+		if fresh.modTime.IsZero() {
+			return os.ErrNotExist
+		}
+		b.applyDocument(fresh)
+		return nil
+	}
 	d, err := readDiskText(b.path, b.jsonRaw, b.indent)
 	if err != nil {
 		return err
@@ -769,7 +857,7 @@ func (b *Buffer) applyDiffRange(df textDiff) (startL, endL int, changed bool) {
 	a := b.posFromOffset(df.preR)
 	c := b.posFromOffset(df.preR + df.oldR)
 	cur := b.cur
-	oldLines := len(b.lines)
+	oldLines := b.lineCount()
 	end := b.replaceRange(a, c, []rune(df.mid))
 	b.breakUndo()
 	// Keep the cursor stable relative to unchanged content.
@@ -779,7 +867,7 @@ func (b *Buffer) applyDiffRange(df textDiff) (startL, endL int, changed bool) {
 	case !cur.Less(c) && cur.L == c.L:
 		b.cur = Pos{end.L, end.C + cur.C - c.C}
 	case !cur.Less(c):
-		b.cur = Pos{cur.L + len(b.lines) - oldLines, cur.C}
+		b.cur = Pos{cur.L + b.lineCount() - oldLines, cur.C}
 	default:
 		b.cur = a
 	}
@@ -893,11 +981,15 @@ func isWordRune(r rune) bool {
 // lines they change, and a per-width line count finds the next widest line
 // without rescanning the file.
 func (b *Buffer) maxCols() int {
+	if b.large != nil {
+		return b.widest
+	}
 	if b.lineWidths == nil {
-		b.lineWidths = make([]int, len(b.lines))
+		b.lineWidths = make([]int, b.lineCount())
 		b.widthCount = make(map[int]int)
 		b.widest = 0
-		for i, line := range b.lines {
+		for i := 0; i < b.lineCount(); i++ {
+			line := b.line(i)
 			w := visCol(line, len(line))
 			b.lineWidths[i] = w
 			b.widthCount[w]++
@@ -924,7 +1016,7 @@ func (b *Buffer) updateWidths(first, oldCount, newCount int) {
 		b.lineWidths = slices.Insert(b.lineWidths, first+oldCount, make([]int, newCount-oldCount)...)
 	}
 	for i := first; i < first+newCount; i++ {
-		line := b.lines[i]
+		line := b.line(i)
 		w := visCol(line, len(line))
 		b.lineWidths[i] = w
 		b.widthCount[w]++

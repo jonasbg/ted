@@ -102,7 +102,7 @@ func (b *Buffer) typeRune(r rune) {
 	if b.readOnly {
 		return
 	}
-	line := b.lines[b.cur.L]
+	line := b.line(b.cur.L)
 	// Wrap a selection in brackets/quotes.
 	if b.hasSel() {
 		if cl, ok := pairs[r]; ok || quotes[r] {
@@ -157,7 +157,7 @@ func (b *Buffer) typeRune(r rune) {
 	n := len(b.undo)
 	b.insert([]rune{r}, "type")
 	if closers[r] {
-		l := b.lines[b.cur.L]
+		l := b.line(b.cur.L)
 		if len(leadingWS(l)) == len(l)-1 && b.cur.L > 0 && b.cur.C == len(l) {
 			if b.alignCloser() {
 				b.groupSince(n)
@@ -169,8 +169,8 @@ func (b *Buffer) typeRune(r rune) {
 // alignCloser matches the indentation of a lone closing bracket to its opener.
 func (b *Buffer) alignCloser() bool {
 	if p, ok := matchBracket(b, Pos{b.cur.L, b.cur.C - 1}); ok {
-		want := leadingWS(b.lines[p.L])
-		have := leadingWS(b.lines[b.cur.L])
+		want := leadingWS(b.line(p.L))
+		have := leadingWS(b.line(b.cur.L))
 		if string(want) != string(have) {
 			b.replaceRange(Pos{b.cur.L, 0}, Pos{b.cur.L, len(have)}, append([]rune(nil), want...))
 			b.cur = Pos{b.cur.L, len(want) + 1}
@@ -188,7 +188,7 @@ func (b *Buffer) newline() {
 	if b.hasSel() {
 		b.deleteSel()
 	}
-	line := b.lines[b.cur.L]
+	line := b.line(b.cur.L)
 	ind := append([]rune(nil), leadingWS(line)...)
 	if len(ind) > b.cur.C {
 		ind = ind[:b.cur.C]
@@ -240,11 +240,11 @@ func (b *Buffer) backspace() {
 	}
 	if b.cur.C == 0 {
 		if b.cur.L > 0 {
-			b.deleteRange(Pos{b.cur.L - 1, len(b.lines[b.cur.L-1])}, b.cur, "del")
+			b.deleteRange(Pos{b.cur.L - 1, len(b.line(b.cur.L - 1))}, b.cur, "del")
 		}
 		return
 	}
-	line := b.lines[b.cur.L]
+	line := b.line(b.cur.L)
 	if b.cur.C < len(line) {
 		prev, next := line[b.cur.C-1], line[b.cur.C]
 		if (pairs[prev] != 0 && pairs[prev] == next) || (quotes[prev] && prev == next) {
@@ -272,9 +272,9 @@ func (b *Buffer) deleteForward() {
 	}
 	if b.hasSel() {
 		b.deleteSel()
-	} else if b.cur.C < len(b.lines[b.cur.L]) {
+	} else if b.cur.C < len(b.line(b.cur.L)) {
 		b.deleteRange(b.cur, Pos{b.cur.L, b.cur.C + 1}, "del")
-	} else if b.cur.L < len(b.lines)-1 {
+	} else if b.cur.L < b.lineCount()-1 {
 		b.deleteRange(b.cur, Pos{b.cur.L + 1, 0}, "del")
 	}
 }
@@ -302,7 +302,7 @@ func (b *Buffer) indentSel(out bool) {
 			b.insert([]rune{'\t'}, "type")
 		} else {
 			w := len(b.indent)
-			vc := visCol(b.lines[b.cur.L], b.cur.C)
+			vc := visCol(b.line(b.cur.L), b.cur.C)
 			b.insert([]rune(strings.Repeat(" ", w-vc%w)), "type")
 		}
 		return
@@ -319,7 +319,7 @@ func (b *Buffer) indentSel(out bool) {
 	}
 	minSp := -1
 	for l := l0; l <= l1; l++ {
-		line := b.lines[l]
+		line := b.line(l)
 		if sp := leadingSpaces(line); sp < len(line) && (minSp < 0 || sp < minSp) {
 			minSp = sp // blank lines don't count
 		}
@@ -331,7 +331,7 @@ func (b *Buffer) indentSel(out bool) {
 	}
 	shiftIn := w - minSp%w
 	for l := l0; l <= l1; l++ {
-		line := b.lines[l]
+		line := b.line(l)
 		if out {
 			k := 0
 			if len(line) > 0 && line[0] == '\t' {
@@ -447,7 +447,7 @@ func (b *Buffer) toggleComment() bool {
 	all := true
 	minInd := -1
 	for l := l0; l <= l1; l++ {
-		line := b.lines[l]
+		line := b.line(l)
 		ws := len(leadingWS(line))
 		if ws == len(line) {
 			continue
@@ -465,7 +465,7 @@ func (b *Buffer) toggleComment() bool {
 	n := len(b.undo)
 	sel, anc, cur := b.selecting, b.anchor, b.cur
 	for l := l0; l <= l1; l++ {
-		line := b.lines[l]
+		line := b.line(l)
 		ws := len(leadingWS(line))
 		if ws == len(line) {
 			continue
@@ -502,7 +502,7 @@ func (b *Buffer) toggleBlockComment(open, close string) bool {
 	all := true
 	any := false
 	for l := l0; l <= l1; l++ {
-		line := b.lines[l]
+		line := b.line(l)
 		ws := len(leadingWS(line))
 		if ws == len(line) {
 			continue
@@ -518,7 +518,7 @@ func (b *Buffer) toggleBlockComment(open, close string) bool {
 	}
 	or, cr := []rune(open), []rune(close)
 	for l := l0; l <= l1; l++ {
-		line := b.lines[l]
+		line := b.line(l)
 		ws := len(leadingWS(line))
 		if ws == len(line) {
 			continue
@@ -534,7 +534,7 @@ func (b *Buffer) toggleBlockComment(open, close string) bool {
 			}
 			b.replaceRange(Pos{l, end - kEnd}, Pos{l, end}, nil)
 			kStart := len(or)
-			if ws+kStart < len(b.lines[l]) && b.lines[l][ws+kStart] == ' ' {
+			if ws+kStart < len(b.line(l)) && b.line(l)[ws+kStart] == ' ' {
 				kStart++
 			}
 			b.replaceRange(Pos{l, ws}, Pos{l, ws + kStart}, nil)
@@ -567,18 +567,18 @@ func (b *Buffer) moveLines(d int) {
 		return
 	}
 	l0, l1 := b.selectedLines()
-	if (d < 0 && l0 == 0) || (d > 0 && l1 >= len(b.lines)-1) {
+	if (d < 0 && l0 == 0) || (d > 0 && l1 >= b.lineCount()-1) {
 		return
 	}
 	n := len(b.undo)
 	sel, anc, cur := b.selecting, b.anchor, b.cur
 	if d < 0 {
-		moved := append([]rune(nil), b.lines[l0-1]...)
+		moved := append([]rune(nil), b.line(l0-1)...)
 		b.replaceRange(Pos{l0 - 1, 0}, Pos{l0, 0}, nil)
-		b.replaceRange(Pos{l1 - 1, len(b.lines[l1-1])}, Pos{l1 - 1, len(b.lines[l1-1])}, append([]rune{'\n'}, moved...))
+		b.replaceRange(Pos{l1 - 1, len(b.line(l1 - 1))}, Pos{l1 - 1, len(b.line(l1 - 1))}, append([]rune{'\n'}, moved...))
 	} else {
-		moved := append([]rune(nil), b.lines[l1+1]...)
-		b.replaceRange(Pos{l1, len(b.lines[l1])}, Pos{l1 + 1, len(b.lines[l1+1])}, nil)
+		moved := append([]rune(nil), b.line(l1+1)...)
+		b.replaceRange(Pos{l1, len(b.line(l1))}, Pos{l1 + 1, len(b.line(l1 + 1))}, nil)
 		b.replaceRange(Pos{l0, 0}, Pos{l0, 0}, append(moved, '\n'))
 	}
 	b.groupSince(n)
@@ -592,9 +592,9 @@ func (b *Buffer) duplicateLines(down bool) {
 		return
 	}
 	l0, l1 := b.selectedLines()
-	text := b.textRange(Pos{l0, 0}, Pos{l1, len(b.lines[l1])})
+	text := b.textRange(Pos{l0, 0}, Pos{l1, len(b.line(l1))})
 	sel, anc, cur := b.selecting, b.anchor, b.cur
-	b.replaceRange(Pos{l1, len(b.lines[l1])}, Pos{l1, len(b.lines[l1])}, append([]rune{'\n'}, text...))
+	b.replaceRange(Pos{l1, len(b.line(l1))}, Pos{l1, len(b.line(l1))}, append([]rune{'\n'}, text...))
 	if down {
 		d := l1 - l0 + 1
 		anc.L += d
@@ -609,13 +609,13 @@ func (b *Buffer) deleteLines() {
 	}
 	l0, l1 := b.selectedLines()
 	col := b.cur.C
-	if l1 < len(b.lines)-1 {
+	if l1 < b.lineCount()-1 {
 		b.replaceRange(Pos{l0, 0}, Pos{l1 + 1, 0}, nil)
 	} else if l0 > 0 {
-		b.replaceRange(Pos{l0 - 1, len(b.lines[l0-1])}, Pos{l1, len(b.lines[l1])}, nil)
+		b.replaceRange(Pos{l0 - 1, len(b.line(l0 - 1))}, Pos{l1, len(b.line(l1))}, nil)
 		l0--
 	} else {
-		b.replaceRange(Pos{0, 0}, Pos{l1, len(b.lines[l1])}, nil)
+		b.replaceRange(Pos{0, 0}, Pos{l1, len(b.line(l1))}, nil)
 	}
 	b.selecting = false
 	b.cur = b.clamp(Pos{l0, col})
@@ -628,17 +628,17 @@ func (b *Buffer) selectLine() {
 		if e.C == 0 && e.L > s.L {
 			e.L--
 		}
-		if e.L+1 < len(b.lines) {
+		if e.L+1 < b.lineCount() {
 			b.cur = Pos{e.L + 1, 0}
 		} else {
-			b.cur = Pos{e.L, len(b.lines[e.L])}
+			b.cur = Pos{e.L, len(b.line(e.L))}
 		}
 	} else {
 		b.anchor = Pos{b.cur.L, 0}
-		if b.cur.L+1 < len(b.lines) {
+		if b.cur.L+1 < b.lineCount() {
 			b.cur = Pos{b.cur.L + 1, 0}
 		} else {
-			b.cur = Pos{b.cur.L, len(b.lines[b.cur.L])}
+			b.cur = Pos{b.cur.L, len(b.line(b.cur.L))}
 		}
 	}
 	b.selecting = true
@@ -646,13 +646,13 @@ func (b *Buffer) selectLine() {
 
 func (b *Buffer) selectAll() {
 	b.anchor = Pos{0, 0}
-	l := len(b.lines) - 1
-	b.cur = Pos{l, len(b.lines[l])}
+	l := b.lineCount() - 1
+	b.cur = Pos{l, len(b.line(l))}
 	b.selecting = true
 }
 
 func (b *Buffer) wordBounds(p Pos) (int, int) {
-	line := b.lines[p.L]
+	line := b.line(p.L)
 	s, e := p.C, p.C
 	if s < len(line) && !isWordRune(line[s]) && (s == 0 || !isWordRune(line[s-1])) {
 		// not on a word: select the single character / run of spaces
@@ -706,7 +706,7 @@ func (b *Buffer) selectNextOccurrence() []rune {
 
 // wordMove moves by word in direction d (-1 or 1).
 func (b *Buffer) wordMove(p Pos, d int) Pos {
-	line := b.lines[p.L]
+	line := b.line(p.L)
 	class := func(r rune) int {
 		switch {
 		case unicode.IsSpace(r):
@@ -719,7 +719,7 @@ func (b *Buffer) wordMove(p Pos, d int) Pos {
 	if d < 0 {
 		if p.C == 0 {
 			if p.L > 0 {
-				return Pos{p.L - 1, len(b.lines[p.L-1])}
+				return Pos{p.L - 1, len(b.line(p.L - 1))}
 			}
 			return p
 		}
@@ -736,7 +736,7 @@ func (b *Buffer) wordMove(p Pos, d int) Pos {
 		return Pos{p.L, c}
 	}
 	if p.C >= len(line) {
-		if p.L < len(b.lines)-1 {
+		if p.L < b.lineCount()-1 {
 			return Pos{p.L + 1, 0}
 		}
 		return p
@@ -756,27 +756,27 @@ func (b *Buffer) wordMove(p Pos, d int) Pos {
 
 func (b *Buffer) vmove(d int) {
 	if b.wantCol < 0 {
-		b.wantCol = visCol(b.lines[b.cur.L], b.cur.C)
+		b.wantCol = visCol(b.line(b.cur.L), b.cur.C)
 	}
 	l := b.cur.L + d
 	if l < 0 {
 		b.cur = Pos{0, 0}
 		return
 	}
-	if l >= len(b.lines) {
-		l = len(b.lines) - 1
-		b.cur = Pos{l, len(b.lines[l])}
+	if l >= b.lineCount() {
+		l = b.lineCount() - 1
+		b.cur = Pos{l, len(b.line(l))}
 		return
 	}
-	b.cur = Pos{l, colFromVis(b.lines[l], b.wantCol)}
+	b.cur = Pos{l, colFromVis(b.line(l), b.wantCol)}
 }
 
 // matchBracket finds the bracket matching the one at p.
 func matchBracket(b *Buffer, p Pos) (Pos, bool) {
-	if p.C < 0 || p.C >= len(b.lines[p.L]) {
+	if p.C < 0 || p.C >= len(b.line(p.L)) {
 		return p, false
 	}
-	r := b.lines[p.L][p.C]
+	r := b.line(p.L)[p.C]
 	var want rune
 	dir := 1
 	switch r {
@@ -795,19 +795,19 @@ func matchBracket(b *Buffer, p Pos) (Pos, bool) {
 	l, c := p.L, p.C
 	for steps := 0; steps < 200000; steps++ {
 		c += dir
-		for c < 0 || c >= len(b.lines[l]) {
+		for c < 0 || c >= len(b.line(l)) {
 			l += dir
-			if l < 0 || l >= len(b.lines) || abs(l-p.L) > 3000 {
+			if l < 0 || l >= b.lineCount() || abs(l-p.L) > 3000 {
 				return p, false
 			}
 			// an empty line leaves c out of range, so the loop skips it
 			if dir > 0 {
 				c = 0
 			} else {
-				c = len(b.lines[l]) - 1
+				c = len(b.line(l)) - 1
 			}
 		}
-		ch := b.lines[l][c]
+		ch := b.line(l)[c]
 		if ch == r {
 			depth++
 		} else if ch == want {
@@ -863,12 +863,12 @@ func findFrom(b *Buffer, q []rune, p Pos, forward bool) (Pos, bool) {
 	if len(q) == 0 {
 		return p, false
 	}
-	cs := caseSensitive(q)
-	n := len(b.lines)
+	matches := b.lineMatcher(q)
+	n := b.lineCount()
 	if forward {
 		for k := 0; k <= n; k++ {
 			l := (p.L + k) % n
-			for _, m := range matchesInLine(b.lines[l], q, cs) {
+			for _, m := range matches(l) {
 				if k == 0 && m < p.C {
 					continue
 				}
@@ -881,7 +881,7 @@ func findFrom(b *Buffer, q []rune, p Pos, forward bool) (Pos, bool) {
 	} else {
 		for k := 0; k <= n; k++ {
 			l := ((p.L-k)%n + n) % n
-			ms := matchesInLine(b.lines[l], q, cs)
+			ms := matches(l)
 			for i := len(ms) - 1; i >= 0; i-- {
 				m := ms[i]
 				if k == 0 && m >= p.C {
@@ -895,9 +895,9 @@ func findFrom(b *Buffer, q []rune, p Pos, forward bool) (Pos, bool) {
 }
 
 func countMatches(b *Buffer, q []rune, at Pos) (idx, total int) {
-	cs := caseSensitive(q)
-	for l, line := range b.lines {
-		for _, m := range matchesInLine(line, q, cs) {
+	matches := b.lineMatcher(q)
+	for l := 0; l < b.lineCount(); l++ {
+		for _, m := range matches(l) {
 			total++
 			if l == at.L && m == at.C {
 				idx = total
@@ -908,11 +908,11 @@ func countMatches(b *Buffer, q []rune, at Pos) (idx, total int) {
 }
 
 func (b *Buffer) replaceAll(q, with []rune) int {
-	cs := caseSensitive(q)
+	matches := b.lineMatcher(q)
 	count := 0
 	n := len(b.undo)
-	for l := 0; l < len(b.lines); l++ {
-		ms := matchesInLine(b.lines[l], q, cs)
+	for l := 0; l < b.lineCount(); l++ {
+		ms := matches(l)
 		for i := len(ms) - 1; i >= 0; i-- {
 			b.replaceRange(Pos{l, ms[i]}, Pos{l, ms[i] + len(q)}, with)
 			count++
@@ -1033,30 +1033,30 @@ func completePath(root, s string) string {
 const lineBlockSize = 256
 
 func (b *Buffer) ensureBlocks() {
-	if b.blockLens != nil && b.blockVer == b.version && b.blockLines == len(b.lines) {
+	if b.blockLens != nil && b.blockVer == b.version && b.blockLines == b.lineCount() {
 		return
 	}
-	nb := (len(b.lines) + lineBlockSize - 1) / lineBlockSize
+	nb := (b.lineCount() + lineBlockSize - 1) / lineBlockSize
 	if cap(b.blockLens) < nb {
 		b.blockLens = make([]int, nb)
 	}
 	b.blockLens = b.blockLens[:nb]
 	for blk := 0; blk < nb; blk++ {
 		start := blk * lineBlockSize
-		end := min(len(b.lines), start+lineBlockSize)
+		end := min(b.lineCount(), start+lineBlockSize)
 		sum := 0
 		for i := start; i < end; i++ {
-			sum += len(b.lines[i]) + 1
+			sum += len(b.line(i)) + 1
 		}
 		b.blockLens[blk] = sum
 	}
 	b.blockVer = b.version
-	b.blockLines = len(b.lines)
+	b.blockLines = b.lineCount()
 }
 
 // updateBlockSingle updates the cached block length in O(1) after a single-line edit.
 func (b *Buffer) updateBlockSingle(line, delta int) {
-	if b.blockLens != nil && b.blockVer == b.version-1 && b.blockLines == len(b.lines) {
+	if b.blockLens != nil && b.blockVer == b.version-1 && b.blockLines == b.lineCount() {
 		b.blockLens[line/lineBlockSize] += delta
 		b.blockVer = b.version
 		return
@@ -1065,6 +1065,10 @@ func (b *Buffer) updateBlockSingle(line, delta int) {
 }
 
 func (b *Buffer) offsetOf(p Pos) int {
+	if b.large != nil {
+		p = b.clamp(p)
+		return b.large.offset(p.L) + p.C
+	}
 	b.ensureBlocks()
 	p = b.clamp(p)
 	blk := p.L / lineBlockSize
@@ -1073,12 +1077,22 @@ func (b *Buffer) offsetOf(p Pos) int {
 		off += b.blockLens[i]
 	}
 	for i := blk * lineBlockSize; i < p.L; i++ {
-		off += len(b.lines[i]) + 1
+		off += len(b.line(i)) + 1
 	}
 	return off + p.C
 }
 
 func (b *Buffer) posAt(off int) Pos {
+	if b.large != nil {
+		if off <= 0 {
+			return Pos{}
+		}
+		l := sort.Search(b.lineCount(), func(i int) bool { return b.large.offset(i+1) > off })
+		if l == b.lineCount() {
+			return b.clamp(Pos{L: l})
+		}
+		return Pos{l, off - b.large.offset(l)}
+	}
 	b.ensureBlocks()
 	if off <= 0 {
 		return Pos{0, 0}
@@ -1089,17 +1103,17 @@ func (b *Buffer) posAt(off int) Pos {
 		blk++
 	}
 	if blk >= len(b.blockLens) {
-		last := len(b.lines) - 1
-		return Pos{last, len(b.lines[last])}
+		last := b.lineCount() - 1
+		return Pos{last, len(b.line(last))}
 	}
 	start := blk * lineBlockSize
-	end := min(len(b.lines), start+lineBlockSize)
+	end := min(b.lineCount(), start+lineBlockSize)
 	for i := start; i < end; i++ {
-		if off <= len(b.lines[i]) {
+		if off <= len(b.line(i)) {
 			return Pos{i, off}
 		}
-		off -= len(b.lines[i]) + 1
+		off -= len(b.line(i)) + 1
 	}
-	last := len(b.lines) - 1
-	return Pos{last, len(b.lines[last])}
+	last := b.lineCount() - 1
+	return Pos{last, len(b.line(last))}
 }

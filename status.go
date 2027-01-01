@@ -104,8 +104,8 @@ func (a *App) statusClick(id string) {
 			b.csv = nil
 			if s == "Rainbow CSV" {
 				sample := ""
-				for i := 0; i < len(b.lines) && i < 10; i++ {
-					sample += string(b.lines[i]) + "\n"
+				for i := 0; i < b.lineCount() && i < 10; i++ {
+					sample += string(b.line(i)) + "\n"
 				}
 				b.setCSV(sniffDelim(sample))
 				return
@@ -140,7 +140,8 @@ func (b *Buffer) convertIndent(toTabs bool) int {
 	}
 	n := len(b.undo)
 	changed := 0
-	for l, line := range b.lines {
+	for l := 0; l < b.lineCount(); l++ {
+		line := b.line(l)
 		ws := leadingWS(line)
 		if len(ws) == 0 {
 			continue

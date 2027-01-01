@@ -313,7 +313,8 @@ func bufferGrep(bufs []*Buffer, labels []string, query string) ([]grepHit, bool)
 	var hits []grepHit
 	for bi, b := range bufs {
 		n := 0
-		for i, l := range b.lines {
+		for i := 0; i < b.lineCount(); i++ {
+			l := b.line(i)
 			if len(l) < len(q)/utf8.UTFMax {
 				continue
 			}

@@ -345,12 +345,27 @@ func TestPreviewTabs(t *testing.T) {
 }
 
 func TestHorizontalScrollByMouse(t *testing.T) {
+	t.Run("regular", func(t *testing.T) { checkHorizontalScroll(t, false) })
+	t.Run("mapped", func(t *testing.T) { checkHorizontalScroll(t, true) })
+}
+
+func checkHorizontalScroll(t *testing.T, mapped bool) {
 	dir := t.TempDir()
 	long := strings.Repeat("x", 300)
 	short := strings.Repeat("short\n", 200)
 	p := filepath.Join(dir, "w.log") // not prose, so its lines don't wrap
-	os.WriteFile(p, []byte(short+long+"\nend\n"), 0o644)
+	data := short + long + "\nend\n"
+	if err := os.WriteFile(p, []byte(data), 0644); err != nil {
+		t.Fatal(err)
+	}
 	h := newHarness(t, dir, p)
+	defer h.w.Release()
+	if mapped {
+		h.a.bufs[h.a.active] = mappedFixture(t, data)
+		h.frame()
+	}
+	// The harness uses a 2x display. Linux supplies logical scroll units.
+	scale := scrollScale(layout.Context{Metric: unit.Metric{PxPerDp: 2, PxPerSp: 2}})
 	ed := h.a.ui.text
 	pos := f32.Pt(float32(ed.Min.X+100), float32(ed.Min.Y+100))
 	b := h.a.buf()
@@ -373,16 +388,16 @@ func TestHorizontalScrollByMouse(t *testing.T) {
 		t.Fatalf("diagonal swipe: vx=%v vy=%v (was %v)", b.vx, b.vy, vy)
 	}
 	scroll(f32.Pt(200, 0), 0)
-	if b.vx != 200 {
-		t.Fatalf("sideways swipe: vx=%v, want 200", b.vx)
+	if want := 200 * scale; b.vx != want {
+		t.Fatalf("sideways swipe: vx=%v, want %v", b.vx, want)
 	}
 	scroll(f32.Pt(-500, 0), 0)
 	if b.vx != 0 {
 		t.Fatalf("swipe back: vx=%v, want 0", b.vx)
 	}
 	scroll(f32.Pt(0, 40), key.ModShift)
-	if b.vx != 40 {
-		t.Fatalf("shift+wheel: vx=%v, want 40", b.vx)
+	if want := 40 * scale; b.vx != want {
+		t.Fatalf("shift+wheel: vx=%v, want %v", b.vx, want)
 	}
 	b.vx = 0
 

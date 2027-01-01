@@ -18,6 +18,9 @@ import (
 // ---- hot exit: tabs and unsaved edits survive closing the window ----
 
 type sessionTab struct {
+	Backing string         `json:"backing,omitempty"`
+	Pieces  []sessionPiece `json:"pieces,omitempty"`
+	source  *mappedSource
 	Path    string  `json:"path"`
 	Line    int     `json:"line"`
 	Col     int     `json:"col"`
@@ -101,17 +104,23 @@ func (a *App) autosaveSession() {
 				txt := textEncodedLines(pt.lines, pt.b64)
 				s.Tabs[pt.idx].Unsaved = &txt
 			}
-			a.writeSession(seq, s)
+			if err := a.writeSession(seq, s); err != nil {
+				a.post(func() { a.setErr("Session save failed: %v", err) })
+			}
 		}()
 	}
 }
 
 // saveSession writes the session now; it waits for any background write.
-func (a *App) saveSession() {
+func (a *App) saveSession() bool {
 	if a.noSession {
-		return
+		return true
 	}
-	a.writeSession(a.sessionSnapshot())
+	if err := a.writeSession(a.sessionSnapshot()); err != nil {
+		a.setErr("Session save failed: %v", err)
+		return false
+	}
+	return true
 }
 
 // sessionSnapshot captures the session on the UI goroutine. seq orders
@@ -140,7 +149,11 @@ func (a *App) sessionSnapshotDeferred() (uint64, sessionFile, []pendingTab) {
 			if !b.modTime.IsZero() {
 				t.DiskMod = b.modTime.UnixNano()
 			}
-			pending = append(pending, pendingTab{idx: len(s.Tabs), lines: slices.Clone(b.lines), b64: slices.Clone(b.b64)})
+			if b.large != nil {
+				t.captureMapped(b)
+			} else {
+				pending = append(pending, pendingTab{idx: len(s.Tabs), lines: slices.Clone(b.lines), b64: slices.Clone(b.b64)})
+			}
 		} else if b.path == "" {
 			continue
 		}
@@ -176,36 +189,56 @@ func textEncodedLines(lines [][]rune, spans []b64Span) string {
 	return string(t)
 }
 
-func (a *App) writeSession(seq uint64, s sessionFile) {
+func (a *App) writeSession(seq uint64, s sessionFile) error {
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
 	if seq <= a.sessionDone {
-		return // a newer snapshot is already on disk
-	}
-	a.sessionDone = seq
-	data, err := json.Marshal(s)
-	if err != nil {
-		return
+		return nil
 	}
 	p := sessionPath(s.Root)
 	dir := filepath.Dir(p)
-	os.MkdirAll(dir, 0o700)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	keep := map[string]bool{}
+	for i := range s.Tabs {
+		if err := s.Tabs[i].writeBacking(s.Root); err != nil {
+			return err
+		}
+		if path := backingPath(s.Root, s.Tabs[i].Backing); path != "" {
+			keep[path] = true
+		}
+	}
+	data, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
 	f, err := os.CreateTemp(dir, ".session-*.tmp")
 	if err != nil {
-		return
+		return err
 	}
 	tmp := f.Name()
-	_, werr := f.Write(data)
-	cerr := f.Close()
-	if werr != nil || cerr != nil {
-		os.Remove(tmp)
-		return
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
-	if os.Rename(tmp, p) == nil {
-		os.WriteFile(lastRootFile(), []byte(s.Root+"\n"), 0o600)
-	} else {
-		os.Remove(tmp)
+	if err == nil {
+		err = os.Rename(tmp, p)
 	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	a.sessionDone = seq
+	// Retire only private snapshots superseded by a committed session.
+	for path := range a.sessionBackings {
+		if !keep[path] && backingPath(s.Root, filepath.Base(path)) == path {
+			os.Remove(path)
+		}
+	}
+	a.sessionBackings = keep
+	os.WriteFile(lastRootFile(), []byte(s.Root+"\n"), 0600)
+	return nil
 }
 
 func (a *App) restoreSession(root string, unsavedOnly bool) {
@@ -233,7 +266,7 @@ func (a *App) restoreSession(root string, unsavedOnly bool) {
 	restored := 0
 	active := -1
 	for i, t := range s.Tabs {
-		if unsavedOnly && t.Unsaved == nil {
+		if unsavedOnly && t.Unsaved == nil && t.Backing == "" {
 			continue
 		}
 		var b *Buffer
@@ -244,7 +277,7 @@ func (a *App) restoreSession(root string, unsavedOnly bool) {
 			a.newUntitled()
 			b = a.buf()
 		} else {
-			if _, err := os.Stat(t.Path); err != nil && t.Unsaved == nil {
+			if _, err := os.Stat(t.Path); err != nil && t.Unsaved == nil && t.Backing == "" {
 				continue // file is gone and we had nothing unsaved
 			}
 			if !a.open(t.Path, 0, 0, t.Preview) {
@@ -252,10 +285,28 @@ func (a *App) restoreSession(root string, unsavedOnly bool) {
 			}
 			b = a.buf()
 		}
-		if t.Unsaved != nil {
+		if t.Backing != "" {
+			recovered, err := t.recoverMapped(root)
+			if err != nil {
+				a.setErr("Cannot recover %s: %v", t.Path, err)
+				continue
+			}
+			a.sessionMu.Lock()
+			if a.sessionBackings == nil {
+				a.sessionBackings = map[string]bool{}
+			}
+			a.sessionBackings[backingPath(root, t.Backing)] = true
+			a.sessionMu.Unlock()
+			saved := b.savedID
+			recovered.modTime, recovered.size, recovered.mode = b.modTime, b.size, b.mode
+			b.applyDocument(recovered)
+			b.savedID = saved
+			b.conflict = t.DiskMod != 0 && (b.modTime.IsZero() || b.modTime.UnixNano() != t.DiskMod)
+			restored++
+		} else if t.Unsaved != nil {
 			if *t.Unsaved != b.text() {
-				last := len(b.lines) - 1
-				b.replaceRange(Pos{0, 0}, Pos{last, len(b.lines[last])}, []rune(*t.Unsaved))
+				last := b.lineCount() - 1
+				b.replaceRange(Pos{0, 0}, Pos{last, len(b.line(last))}, []rune(*t.Unsaved))
 				b.breakUndo()
 				if t.DiskMod != 0 && !b.modTime.IsZero() && b.modTime.UnixNano() != t.DiskMod {
 					b.conflict = true
@@ -276,7 +327,7 @@ func (a *App) restoreSession(root string, unsavedOnly bool) {
 		if !t.Md && b.md != nil {
 			b.md.on = false // closed in source view: keep it that way
 		}
-		if t.Md {
+		if t.Md && b.large == nil {
 			if b.path == "" {
 				// an untitled buffer is Markdown only by choice; that choice
 				// is what put it in preview, so restore it
