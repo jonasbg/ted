@@ -18,19 +18,26 @@ import (
 // ---- hot exit: tabs and unsaved edits survive closing the window ----
 
 type sessionTab struct {
-	Backing string         `json:"backing,omitempty"`
-	Pieces  []sessionPiece `json:"pieces,omitempty"`
-	source  *mappedSource
-	Path    string  `json:"path"`
-	Line    int     `json:"line"`
-	Col     int     `json:"col"`
-	Vy      float32 `json:"vy"`
-	Unsaved *string `json:"unsaved,omitempty"`
-	CRLF    bool    `json:"crlf,omitempty"`
-	Preview bool    `json:"preview,omitempty"`
-	Md      bool    `json:"md_preview,omitempty"`
-	MdVy    float32 `json:"md_vy,omitempty"`
-	DiskMod int64   `json:"disk_mod,omitempty"`
+	Backing  string         `json:"backing,omitempty"`
+	Pieces   []sessionPiece `json:"pieces,omitempty"`
+	source   *mappedSource
+	Path     string  `json:"path"`
+	Line     int     `json:"line"`
+	Col      int     `json:"col"`
+	Vy       float32 `json:"vy"`
+	Unsaved  *string `json:"unsaved,omitempty"`
+	CRLF     bool    `json:"crlf,omitempty"`
+	Preview  bool    `json:"preview,omitempty"`
+	Md       bool    `json:"md_preview,omitempty"`
+	MdVy     float32 `json:"md_vy,omitempty"`
+	DiskSize *int64  `json:"disk_size,omitempty"`
+	DiskMod  int64   `json:"disk_mod,omitempty"`
+}
+
+// Sessions written before 0.5.1 only recorded the modification time.
+func (t sessionTab) diskChanged(b *Buffer) bool {
+	return (t.DiskSize != nil && *t.DiskSize != b.size) ||
+		(t.DiskMod != 0 && (b.modTime.IsZero() || b.modTime.UnixNano() != t.DiskMod))
 }
 
 type sessionFile struct {
@@ -148,6 +155,8 @@ func (a *App) sessionSnapshotDeferred() (uint64, sessionFile, []pendingTab) {
 		if b.dirty() {
 			if !b.modTime.IsZero() {
 				t.DiskMod = b.modTime.UnixNano()
+				size := b.size
+				t.DiskSize = &size
 			}
 			if b.large != nil {
 				t.captureMapped(b)
@@ -301,16 +310,14 @@ func (a *App) restoreSession(root string, unsavedOnly bool) {
 			recovered.modTime, recovered.size, recovered.mode = b.modTime, b.size, b.mode
 			b.applyDocument(recovered)
 			b.savedID = saved
-			b.conflict = t.DiskMod != 0 && (b.modTime.IsZero() || b.modTime.UnixNano() != t.DiskMod)
+			b.conflict = t.diskChanged(b)
 			restored++
 		} else if t.Unsaved != nil {
 			if *t.Unsaved != b.text() {
 				last := b.lineCount() - 1
 				b.replaceRange(Pos{0, 0}, Pos{last, len(b.line(last))}, []rune(*t.Unsaved))
 				b.breakUndo()
-				if t.DiskMod != 0 && !b.modTime.IsZero() && b.modTime.UnixNano() != t.DiskMod {
-					b.conflict = true
-				}
+				b.conflict = t.diskChanged(b)
 				restored++
 			}
 			if t.CRLF != b.crlf {

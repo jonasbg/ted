@@ -125,11 +125,18 @@ func TestMappedSession(t *testing.T) {
 	if err := os.WriteFile(b.path, []byte("external"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// A replacement on a coarse-resolution filesystem can share the timestamp.
+	if err := os.Chtimes(b.path, b.modTime, b.modTime); err != nil {
+		t.Fatal(err)
+	}
 	r := app()
 	r.restoreSession("", true)
 	got := r.buf()
-	if got == nil || got.text() != b.text() || !got.dirty() || !got.conflict {
+	if got == nil || got.text() != b.text() || !got.dirty() {
 		t.Fatalf("restore failed: %s", r.msg)
+	}
+	if !got.conflict {
+		t.Fatal("size change with unchanged timestamp missed")
 	}
 	if !got.doUndo() || got.text() != "external" || got.dirty() {
 		t.Fatal("undo recovery")
